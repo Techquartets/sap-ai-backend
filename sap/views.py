@@ -21,6 +21,18 @@ from langchain_core.messages import HumanMessage
 CHAT_STATES = {}
 
 
+def get_field(record, possible_fields, default=None):
+    """
+    Try multiple possible SAP field names dynamically.
+    """
+    for field in possible_fields:
+        value = record.get(field)
+
+        if value not in [None, ""]:
+            return value
+
+    return default
+
 def extract_code_block(text, language):
     """
     Extract code block from markdown by language identifier.
@@ -62,58 +74,80 @@ def parse_ai_response_artifacts(ai_reply):
     return artifacts
 
 
-def extract_cds_parameters_from_reply(ai_reply):
+def extract_dynamic_parameters_from_cds(cds_code):
     """
-    Extract CDS view parameters from the AI reply.
-    Looks for JSON block containing a 'PARAMETERS' key that defines the CDS view parameters.
-    
-    Expected format:
-    ```json
-    {
-        "PARAMETERS": {
-            "VIEW": "ZC_DuplicateVendorInvoice",
-            "LIST": [
-                {
-                    "name": "p_posting_date_from",
-                    "type": "abap.dats",
-                    "label": "Posting Date From"
-                },
-                ...
-            ]
-        }
-    }
-    ```
-    
-    Returns: dict with structured parameters, or None if not found.
-    """
-    if not ai_reply:
-        return None
-    
-    # Search for all ```json``` blocks in the reply
-    json_pattern = r"```json[\s\S]*?```"
-    matches = re.finditer(json_pattern, ai_reply, re.IGNORECASE)
-    
-    for match in matches:
-        content = match.group(0)
-        # Remove the markdown fence (opening and closing ```)
-        content = re.sub(r"```json", "", content, flags=re.IGNORECASE)
-        content = re.sub(r"```$", "", content)
-        content = content.strip()
-        
-        try:
-            parsed = json.loads(content)
-            # Check if this JSON has the PARAMETERS structure
-            if isinstance(parsed, dict) and "PARAMETERS" in parsed:
-                parameters = parsed.get("PARAMETERS")
-                print(f"DEBUG: Found CDS parameters - VIEW: {parameters.get('VIEW')}, "
-                      f"LIST items: {len(parameters.get('LIST', []))}")
-                return parameters
-        except (json.JSONDecodeError, ValueError) as e:
-            # Continue searching if JSON parsing fails
-            continue
-    
-    return None
+    Extract CDS parameters directly from ABAP CDS source.
 
+    Example:
+        with parameters
+            p_posting_date_from : abap.dats,
+            p_amount_threshold  : abap.dec(15,2)
+
+    Returns:
+    {
+        "VIEW": "ZC_DuplicateVendorInvoice",
+        "LIST": [
+            {
+                "name": "p_posting_date_from",
+                "type": "abap.dats",
+                "label": "Posting Date From"
+            }
+        ]
+    }
+    """
+
+    if not cds_code:
+        return None
+
+    try:
+        # Extract view name
+        view_match = re.search(
+            r"define\s+view\s+entity\s+(\w+)",
+            cds_code,
+            re.IGNORECASE
+        )
+
+        view_name = view_match.group(1) if view_match else None
+
+        # Extract parameter block
+        param_block_match = re.search(
+            r"with\s+parameters(.*?)as\s+select",
+            cds_code,
+            re.IGNORECASE | re.DOTALL
+        )
+
+        if not param_block_match:
+            return None
+
+        param_block = param_block_match.group(1)
+
+        # Extract individual params
+        param_pattern = re.compile(
+            r"""
+            @EndUserText\.label:\s*'(?P<label>[^']+)'
+            \s*
+            (?P<name>\w+)\s*:\s*(?P<type>[^\n,]+)
+            """,
+            re.VERBOSE | re.IGNORECASE
+        )
+
+        params = []
+
+        for match in param_pattern.finditer(param_block):
+            params.append({
+                "name": match.group("name").strip(),
+                "type": match.group("type").strip(),
+                "label": match.group("label").strip(),
+            })
+
+        return {
+            "VIEW": view_name,
+            "LIST": params
+        }
+
+    except Exception as e:
+        print("ERROR extracting CDS parameters:", str(e))
+        return None
 
 def _ensure_rule_agent_path():
     agent_path = None
@@ -390,7 +424,7 @@ def rule_agent_api(request):
 
         # Parse artifacts from AI response (cdsCode, cdsBaseinfo, cdsXml, dynamicParameters)
         artifacts = parse_ai_response_artifacts(ai_reply)
-        dynamic_parameters = extract_cds_parameters_from_reply(ai_reply)
+        dynamic_parameters = extract_dynamic_parameters_from_cds(artifacts.get("cdsCode"))
         
         # Debug logging
         print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}")
@@ -402,6 +436,7 @@ def rule_agent_api(request):
             print(f"DEBUG: Found dynamic_parameters with {len(dynamic_parameters.get('LIST', []))} parameters")
 
         collected = state.get("collected_fields", {})
+        print("DEBUG dynamic_parameters =", json.dumps(dynamic_parameters, indent=2))
 
         response_data = {
             "status": "success",
@@ -645,51 +680,130 @@ def parse_sap_date(date_str):
 @require_http_methods(["GET"])
 def get_detected_anomalies(request):
     """
-    Fetch detected duplicate invoices from SAP OData endpoint and STORE them in database.
-    
-    ⚠️ IMPORTANT: This endpoint performs TWO operations:
-    1. Fetches data from SAP OData endpoint
-    2. AUTOMATICALLY STORES/UPDATES all records in the DetectedAnomaly database table
-    3. Returns the stored records
-    
-    Database Storage:
-    - Table: sap_detectedanomaly
-    - Uses get_or_create() pattern: creates new records or updates existing ones
-    - Records are searchable via the /sap/anomalies/list/ endpoint
-    
-    Endpoint: /sap/opu/odata/sap/Z_CDS_VBCHG_ALL_CDS/Z_CDS_VBCHG_ALL
-    
-    SAP OData Response Format:
-    {
-        "d": {
-            "results": [
-                {
-                    "OriginalInvoiceDoc": "5105601026",
-                    "DuplicateInvoiceDoc": "5105601063",
-                    "Vendor": "201741",
-                    "Amount": "220.00",
-                    "Currency": "INR",
-                    "CompanyCode": "GTC1",
-                    "FiscalYear": "2026",
-                    "OriginalDocumentDate": "/Date(1775779200000)/",
-                    "DuplicateDocumentDate": "/Date(1776729600000)/",
-                    "OriginalStatus": "5",
-                    "DuplicateStatus": "5",
-                    ...
-                }
-            ]
-        }
-    }
-    
-    Query Parameters:
-    - rule_id: Associated Rule ID (optional)
-    - sim_id: Associated Simulation ID (optional)
-    - limit: Max records to fetch (1-1000, default 100)
-    
-    Returns: DetectedAnomaly records with risk scoring
+    Dynamic SAP OData anomaly ingestion endpoint.
+
+    Features:
+    - Dynamically detects SAP fields
+    - Works across multiple CDS views
+    - Stores anomalies in DB
+    - Handles duplicate invoice CDS generically
     """
+
+    import requests
+    import traceback
+
     try:
-        # Query params
+
+        # --------------------------------------------------
+        # Helpers
+        # --------------------------------------------------
+
+        def get_field(record, possible_fields, default=None):
+            """
+            Return first matching field value from SAP record.
+            """
+            for field in possible_fields:
+                value = record.get(field)
+
+                if value not in [None, "", "null"]:
+                    return value
+
+            return default
+        def build_dynamic_sap_params(request_params):
+            """
+            Build SAP CDS parameter string dynamically.
+
+            Handles:
+            - date
+            - datetime
+            - numeric
+            - string
+            """
+
+            from datetime import datetime
+
+            sap_parts = []
+
+            ignored_keys = [
+                'limit',
+                'rule_id',
+                'sim_id',
+                '$format',
+                '$top'
+            ]
+
+            for key, value in request_params.items():
+
+                if key in ignored_keys:
+                    continue
+
+                if value is None or value == "":
+                    continue
+
+                value = str(value).strip()
+
+                # -----------------------------------
+                # DATE FORMAT (2026-01-01)
+                # Convert to SAP datetime
+                # -----------------------------------
+
+                try:
+                    parsed_date = datetime.strptime(value, "%Y-%m-%d")
+
+                    sap_datetime = parsed_date.strftime(
+                        "%Y-%m-%dT00:00:00"
+                    )
+
+                    sap_parts.append(
+                        f"{key}=datetime'{sap_datetime}'"
+                    )
+
+                    continue
+
+                except:
+                    pass
+
+                # -----------------------------------
+                # DATETIME FORMAT
+                # -----------------------------------
+
+                if "T" in value and ":" in value:
+
+                    sap_parts.append(
+                        f"{key}=datetime'{value}'"
+                    )
+
+                # -----------------------------------
+                # NUMERIC
+                # -----------------------------------
+
+                elif value.replace(".", "", 1).isdigit():
+
+                    sap_parts.append(
+                        f"{key}={value}"
+                    )
+
+                # -----------------------------------
+                # STRING
+                # -----------------------------------
+
+                else:
+
+                    sap_parts.append(
+                        f"{key}='{value}'"
+                    )
+
+            return ",".join(sap_parts)
+        def safe_float(value, default=0):
+            try:
+                return float(value)
+            except:
+                return default
+
+        # --------------------------------------------------
+        # Query Params
+        # --------------------------------------------------
+
         rule_id = request.GET.get('rule_id', '').strip() or None
         sim_id = request.GET.get('sim_id', '').strip() or None
 
@@ -699,81 +813,189 @@ def get_detected_anomalies(request):
         except:
             limit = 100
 
+        # --------------------------------------------------
+        # SAP Client
+        # --------------------------------------------------
+
         client = SAPClient()
 
-        ODATA_ENDPOINT = "/sap/opu/odata/sap/Z_CDS_VBCHG_ALL_CDS/Z_CDS_VBCHG_ALL"
+    
+        dyn_param = build_dynamic_sap_params(request.GET)
+        ODATA_ENDPOINT = (
+            # "http://183.82.106.151:8077/sap/opu/odata/sap/"
+            "/sap/opu/odata/sap/ZAI_DUPL_INV1_CDS/"
+            f"ZAI_DUPL_INV1({dyn_param})"
+            "/Set?$format=json"
+        )
+        # Dynamic CDS endpoint
+        # ODATA_ENDPOINT = (
+        #     "/sap/opu/odata/sap/ZAI_DUPL_INV1_CDS/"
+        #     "ZAI_DUPL_INV1("
+        #     "p_budat_from=datetime'2025-01-01T00:00:00',"
+        #     "p_budat_to=datetime'2026-05-15T00:00:00'"
+        #     ")"
+        # )
 
         odata_params = {
             '$format': 'json',
             '$top': limit
         }
 
-        odata_results = client.get(ODATA_ENDPOINT, params=odata_params)
+        # --------------------------------------------------
+        # Fetch SAP Data
+        # --------------------------------------------------
+
+        odata_results = client.get(
+            ODATA_ENDPOINT,
+            params=odata_params
+        )
+
         odata_records = odata_results.get('d', {}).get('results', [])
 
+        # --------------------------------------------------
+        # Stats
+        # --------------------------------------------------
+
         created_count = 0
+        updated_count = 0
         skipped_count = 0
         error_count = 0
+
         anomalies_data = []
         debug_info = []
 
-        # Optional relations
+        # --------------------------------------------------
+        # Optional Relations
+        # --------------------------------------------------
+
         rule = None
+
         if rule_id:
             try:
                 rule = Rule.objects.get(id=rule_id)
-            except Rule.DoesNotExist:
+            except:
                 pass
 
         simulation = None
+
         if sim_id:
             try:
                 simulation = RuleSimulation.objects.get(sim_id=sim_id)
-            except RuleSimulation.DoesNotExist:
+            except:
                 pass
 
-        for record in odata_records:
-            try:
-                # ✅ Correct field mapping
-                original_invoice = record.get('OriginalInvoiceDoc')
-                duplicate_invoice = record.get('DuplicateInvoiceDoc')
+        # --------------------------------------------------
+        # Process SAP Records
+        # --------------------------------------------------
 
-                if not original_invoice or not duplicate_invoice:
-                    debug_info.append(f"Skipped: Missing invoices - Orig={original_invoice}, Dup={duplicate_invoice}")
+        for index, record in enumerate(odata_records):
+
+            try:
+
+                # ------------------------------------------
+                # Dynamic Invoice Detection
+                # ------------------------------------------
+
+                original_invoice = get_field(record, [
+                    'OriginalInvoiceDoc',
+                    'InvoiceDocNumber',
+                    'AccountingDocument',
+                    'DocumentNumber',
+                    'InvoiceNumber'
+                ])
+
+                # Dynamic duplicate detection
+                duplicate_invoice = get_field(record, [
+                    'DuplicateInvoiceDoc',
+                    'DuplicateDocument',
+                    'ReferenceInvoice'
+                ])
+
+                duplicate_count = int(
+                    get_field(record, [
+                        'DuplicateCount',
+                        'DuplicateInvoices'
+                    ], 0)
+                )
+
+                # If duplicate invoice not explicitly present
+                if not duplicate_invoice and duplicate_count > 1:
+                    duplicate_invoice = f"{original_invoice}-DUP"
+
+                if not original_invoice:
                     skipped_count += 1
+                    debug_info.append(
+                        f"Skipped record {index}: Invoice not found"
+                    )
                     continue
 
-                vendor = record.get('Vendor', '')
-                company_code = record.get('CompanyCode', '')
-                fiscal_year = record.get('FiscalYear', '')
+                # ------------------------------------------
+                # Dynamic Vendor
+                # ------------------------------------------
 
-                # ✅ Amount handling
-                try:
-                    amount = float(record.get('Amount') or 0)
-                except Exception as e:
-                    debug_info.append(f"Amount conversion error for {original_invoice}: {str(e)}")
-                    amount = 0
+                vendor = get_field(record, [
+                    'Vendor',
+                    'VendorCode',
+                    'Supplier',
+                    'BusinessPartner'
+                ], '')
 
-                currency = record.get('Currency', 'INR')
+                vendor_name = get_field(record, [
+                    'VendorName',
+                    'SupplierName',
+                    'BusinessPartnerName'
+                ], 'Unknown')
 
-                # ✅ Risk logic
-                change_type = "DUPLICATE_INVOICE"
-                try:
-                    risk_score = calculate_duplicate_invoice_risk(
-                        amount=amount,
-                        vendor=vendor,
-                        original_doc=original_invoice,
-                        duplicate_doc=duplicate_invoice,
-                        original_status=record.get('OriginalStatus'),
-                        duplicate_status=record.get('DuplicateStatus'),
-                        original_date=record.get('OriginalDocumentDate'),
-                        duplicate_date=record.get('DuplicateDocumentDate'),
-                        record=record
-                    )
-                except Exception as e:
-                    debug_info.append(f"Risk calculation error for {original_invoice}: {str(e)}")
-                    risk_score = 50
-                
+                # ------------------------------------------
+                # Dynamic Amount
+                # ------------------------------------------
+
+                amount = safe_float(
+                    get_field(record, [
+                        'Amount',
+                        'InvoiceAmount',
+                        'DocumentAmount',
+                        'NetAmount'
+                    ], 0)
+                )
+
+                currency = get_field(record, [
+                    'Currency',
+                    'DocumentCurrency'
+                ], 'INR')
+
+                # ------------------------------------------
+                # Dynamic Dates
+                # ------------------------------------------
+
+                document_date = get_field(record, [
+                    'OriginalDocumentDate',
+                    'DocumentDate',
+                    'PostingDate',
+                    'InvoiceCreationDate'
+                ])
+
+                detected_at = (
+                    parse_sap_date(document_date)
+                    or datetime.now()
+                )
+
+                # ------------------------------------------
+                # Risk Score
+                # ------------------------------------------
+
+                risk_score = calculate_duplicate_invoice_risk(
+                    amount=amount,
+                    vendor=vendor,
+                    original_doc=original_invoice,
+                    duplicate_doc=duplicate_invoice,
+                    original_status=record.get('OriginalStatus'),
+                    duplicate_status=record.get('DuplicateStatus'),
+                    original_date=document_date,
+                    duplicate_date=document_date,
+                    record=record
+                )
+
                 risk_level = (
                     'CRITICAL' if risk_score >= 90 else
                     'HIGH' if risk_score >= 75 else
@@ -781,83 +1003,137 @@ def get_detected_anomalies(request):
                     'LOW'
                 )
 
-                # ✅ Dates
-                detected_at = parse_sap_date(record.get('DuplicateCreationDate')) or datetime.now()
+                # ------------------------------------------
+                # Transaction ID
+                # ------------------------------------------
 
-                # ✅ Use get_or_create with invoice pair as unique identifier
-                # Sequential case_id (C-0001, C-0002, etc) will be auto-generated by model's save() method
-                anomaly, created = DetectedAnomaly.objects.get_or_create(
-                    original_invoice_doc=original_invoice,
-                    duplicate_invoice_doc=duplicate_invoice,
-                    defaults={
-                        'case_id': '',  # Will be auto-generated as C-{pk:04d}
-                        'transaction_id': f"TXN-{original_invoice}-{duplicate_invoice}",
-                        'document_id': original_invoice,
-                        'vendor_name': vendor or 'Unknown',
-                        'vendor_code': vendor,
-                        'amount': amount,
-                        'currency': currency,
-                        'risk_score': risk_score,
-                        'risk_level': risk_level,
-                        'sap_module': "FI",  # Finance (since invoice)
-                        'rule': rule,
-                        'simulation': simulation,
-                        'detected_at': detected_at,
-                        'odata_source': record
-                    }
+                transaction_id = (
+                    f"TXN-{original_invoice}-{duplicate_invoice}"
                 )
-                
-                # If already exists, update it with latest data
+
+                # ------------------------------------------
+                # DB Storage
+                # ------------------------------------------
+
+                anomaly, created = (
+                    DetectedAnomaly.objects.get_or_create(
+                        original_invoice_doc=original_invoice,
+                        duplicate_invoice_doc=duplicate_invoice,
+                        defaults={
+                            'case_id': '',
+                            'transaction_id': transaction_id,
+                            'document_id': original_invoice,
+                            'vendor_name': vendor_name,
+                            'vendor_code': vendor,
+                            'amount': amount,
+                            'currency': currency,
+                            'risk_score': risk_score,
+                            'risk_level': risk_level,
+                            'sap_module': 'FI',
+                            'rule': rule,
+                            'simulation': simulation,
+                            'detected_at': detected_at,
+                            'odata_source': record
+                        }
+                    )
+                )
+
+                # ------------------------------------------
+                # Update Existing
+                # ------------------------------------------
+
                 if not created:
-                    anomaly.transaction_id = f"TXN-{original_invoice}-{duplicate_invoice}"
+
+                    anomaly.transaction_id = transaction_id
                     anomaly.document_id = original_invoice
-                    anomaly.vendor_name = vendor or 'Unknown'
+                    anomaly.vendor_name = vendor_name
                     anomaly.vendor_code = vendor
                     anomaly.amount = amount
                     anomaly.currency = currency
                     anomaly.risk_score = risk_score
                     anomaly.risk_level = risk_level
-                    anomaly.sap_module = "FI"
+                    anomaly.sap_module = 'FI'
                     anomaly.rule = rule
                     anomaly.simulation = simulation
                     anomaly.detected_at = detected_at
                     anomaly.odata_source = record
                     anomaly.updated_at = datetime.now()
-                    anomaly.save()
-                    debug_info.append(f"Updated: {anomaly.case_id}")
-                else:
-                    debug_info.append(f"Created: {anomaly.case_id}")
 
-                anomalies_data.append(anomaly.to_dict())
-                created_count += 1
+                    anomaly.save()
+
+                    updated_count += 1
+
+                    debug_info.append(
+                        f"Updated: {anomaly.case_id}"
+                    )
+
+                else:
+
+                    created_count += 1
+
+                    debug_info.append(
+                        f"Created: {anomaly.case_id}"
+                    )
+
+                anomalies_data.append(
+                    anomaly.to_dict()
+                )
 
             except Exception as e:
+
                 error_count += 1
-                error_msg = f"Error creating record for {record.get('OriginalInvoiceDoc')}-{record.get('DuplicateInvoiceDoc')}: {str(e)}"
-                debug_info.append(error_msg)
-                print(error_msg)
-                import traceback
+
+                debug_info.append(
+                    f"Error record {index}: {str(e)}"
+                )
+
                 traceback.print_exc()
 
+        # --------------------------------------------------
+        # Final Response
+        # --------------------------------------------------
+
         return JsonResponse({
+
             "status": "success",
-            "message": f"Fetched and stored {created_count} anomalies from SAP OData to database",
-            "count": created_count,
-            "anomalies": anomalies_data,
-            "total_records": len(odata_records),
+
+            "message": (
+                f"Processed {len(odata_records)} SAP records"
+            ),
+
+            "count": len(anomalies_data),
+
+            "created": created_count,
+
+            "updated": updated_count,
+
             "skipped": skipped_count,
+
             "errors": error_count,
+
+            "total_records": len(odata_records),
+
+            "anomalies": anomalies_data,
+
             "storage_status": {
                 "stored_in_database": True,
                 "table": "sap_detectedanomaly",
-                "created_new": len([d for d in debug_info if d.startswith("Created:")]),
-                "updated_existing": len([d for d in debug_info if d.startswith("Updated:")]),
-                "total_processed": created_count
+                "created_new": created_count,
+                "updated_existing": updated_count,
+                "total_processed": len(anomalies_data)
             },
-            "debug": debug_info if created_count == 0 else []  # Include debug info only if nothing was created
+
+            "sample_fields": (
+                list(odata_records[0].keys())
+                if odata_records else []
+            ),
+
+            "debug": debug_info[:20]
+
         })
 
     except requests.exceptions.RequestException as e:
+
         return JsonResponse({
             "status": "error",
             "message": str(e),
@@ -865,13 +1141,12 @@ def get_detected_anomalies(request):
         }, status=503)
 
     except Exception as e:
-        import traceback
+
         return JsonResponse({
             "status": "error",
             "message": str(e),
-            "trace": traceback.format_exc()[:500]
+            "trace": traceback.format_exc()
         }, status=500)
-
 
         
 def calculate_risk_score(amount, change_type, record):

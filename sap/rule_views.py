@@ -466,7 +466,7 @@ def deploy_rule(request, rule_id):
         # Build GitHub File Paths
         # ---------------------------------------------------------------------
 
-        base_path = f"src/z_{view_name}"
+        base_path = f"src/{view_name.lower()}"
         
         files_to_deploy = [
             {

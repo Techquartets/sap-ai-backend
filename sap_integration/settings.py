@@ -138,14 +138,21 @@ STATIC_URL = 'static/'
 
 # CORS settings
 CORS_ALLOWED_ORIGINS = [
-    "http://localhost:3000",  # React dev server
+    "http://localhost:3000",   # React dev server (CRA default)
     "http://127.0.0.1:3000",
-    "http://localhost:8000",  # If AI Agent runs on different port
+    "http://localhost:8000",   # If AI Agent runs on different port
     "http://127.0.0.1:8000",
+    "http://localhost:5173",   # Vite default port
+    "http://127.0.0.1:5173",
+    "http://localhost:5174",   # Vite fallback when 5173 is busy
+    "http://127.0.0.1:5174",
+]
 
-    "http://localhost:5173",   # ✅ ADD THIS
-    "http://127.0.0.1:5173",  # ✅ ADD THIS (optional but safer)
-    # Add your AI Agent's URL here
+# Allow any localhost / 127.0.0.1 port during development so Vite's
+# port fallback (5175, 5176, ...) does not break CORS.
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^http://localhost:\d+$",
+    r"^http://127\.0\.0\.1:\d+$",
 ]
 
 CORS_ALLOW_CREDENTIALS = True

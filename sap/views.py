@@ -13,6 +13,7 @@ from .services.sap_client import SAPClient
 from .services.realtime_monitor import get_monitor
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
+from django.utils import timezone
 from .models import DetectedAnomaly, Rule, RuleSimulation
 import json
 import time
@@ -728,6 +729,7 @@ def get_detected_anomalies(request):
                 'limit',
                 'rule_id',
                 'sim_id',
+                'persist',
                 '$format',
                 '$top'
             ]
@@ -807,6 +809,11 @@ def get_detected_anomalies(request):
         rule_id = request.GET.get('rule_id', '').strip() or None
         sim_id = request.GET.get('sim_id', '').strip() or None
 
+        # When persist=1/true, detected anomalies are stored in the
+        # DetectedAnomaly table (used by the scheduling flow). Default off so the
+        # live-view flow stays storage-free.
+        persist = request.GET.get('persist', '').strip().lower() in ('1', 'true', 'yes')
+
         try:
             limit = int(request.GET.get('limit', 100))
             limit = min(max(limit, 1), 1000)
@@ -865,24 +872,17 @@ def get_detected_anomalies(request):
         debug_info = []
 
         # --------------------------------------------------
-        # Optional Relations
+        # Optional Relations (only needed when persisting)
         # --------------------------------------------------
 
         rule = None
-
-        if rule_id:
-            try:
-                rule = Rule.objects.get(id=rule_id)
-            except:
-                pass
-
         simulation = None
 
-        if sim_id:
-            try:
-                simulation = RuleSimulation.objects.get(sim_id=sim_id)
-            except:
-                pass
+        if persist:
+            if rule_id:
+                rule = Rule.objects.filter(id=rule_id).first()
+            if sim_id:
+                simulation = RuleSimulation.objects.filter(sim_id=sim_id).first()
 
         # --------------------------------------------------
         # Process SAP Records
@@ -918,8 +918,9 @@ def get_detected_anomalies(request):
                     ], 0)
                 )
 
-                # If duplicate invoice not explicitly present
-                if not duplicate_invoice and duplicate_count > 1:
+                # Synthesize duplicate doc when OData omits it (common for
+                # ZAI_DUPL_INV1 — rows are duplicate hits via self-join)
+                if not duplicate_invoice and original_invoice:
                     duplicate_invoice = f"{original_invoice}-DUP"
 
                 if not original_invoice:
@@ -1012,72 +1013,98 @@ def get_detected_anomalies(request):
                 )
 
                 # ------------------------------------------
-                # DB Storage
+                # Persist to DB (scheduling flow) OR build
+                # in-memory dict for display only (live view)
                 # ------------------------------------------
 
-                anomaly, created = (
-                    DetectedAnomaly.objects.get_or_create(
-                        original_invoice_doc=original_invoice,
-                        duplicate_invoice_doc=duplicate_invoice,
-                        defaults={
-                            'case_id': '',
-                            'transaction_id': transaction_id,
-                            'document_id': original_invoice,
-                            'vendor_name': vendor_name,
-                            'vendor_code': vendor,
-                            'amount': amount,
-                            'currency': currency,
-                            'risk_score': risk_score,
-                            'risk_level': risk_level,
-                            'sap_module': 'FI',
-                            'rule': rule,
-                            'simulation': simulation,
-                            'detected_at': detected_at,
-                            'odata_source': record
-                        }
+                if persist:
+
+                    anomaly, created = (
+                        DetectedAnomaly.objects.get_or_create(
+                            original_invoice_doc=original_invoice,
+                            duplicate_invoice_doc=duplicate_invoice,
+                            defaults={
+                                'case_id': '',
+                                'transaction_id': transaction_id,
+                                'document_id': original_invoice,
+                                'vendor_name': vendor_name,
+                                'vendor_code': vendor,
+                                'amount': amount,
+                                'currency': currency,
+                                'risk_score': risk_score,
+                                'risk_level': risk_level,
+                                'sap_module': 'FI',
+                                'rule': rule,
+                                'simulation': simulation,
+                                'detected_at': detected_at,
+                                'odata_source': record
+                            }
+                        )
                     )
-                )
 
-                # ------------------------------------------
-                # Update Existing
-                # ------------------------------------------
+                    if not created:
 
-                if not created:
+                        anomaly.transaction_id = transaction_id
+                        anomaly.document_id = original_invoice
+                        anomaly.vendor_name = vendor_name
+                        anomaly.vendor_code = vendor
+                        anomaly.amount = amount
+                        anomaly.currency = currency
+                        anomaly.risk_score = risk_score
+                        anomaly.risk_level = risk_level
+                        anomaly.sap_module = 'FI'
+                        anomaly.rule = rule
+                        anomaly.simulation = simulation
+                        anomaly.detected_at = detected_at
+                        anomaly.odata_source = record
+                        anomaly.updated_at = datetime.now()
 
-                    anomaly.transaction_id = transaction_id
-                    anomaly.document_id = original_invoice
-                    anomaly.vendor_name = vendor_name
-                    anomaly.vendor_code = vendor
-                    anomaly.amount = amount
-                    anomaly.currency = currency
-                    anomaly.risk_score = risk_score
-                    anomaly.risk_level = risk_level
-                    anomaly.sap_module = 'FI'
-                    anomaly.rule = rule
-                    anomaly.simulation = simulation
-                    anomaly.detected_at = detected_at
-                    anomaly.odata_source = record
-                    anomaly.updated_at = datetime.now()
+                        anomaly.save()
 
-                    anomaly.save()
+                        updated_count += 1
 
-                    updated_count += 1
+                        debug_info.append(f"Updated: {anomaly.case_id}")
 
-                    debug_info.append(
-                        f"Updated: {anomaly.case_id}"
-                    )
+                    else:
+
+                        created_count += 1
+
+                        debug_info.append(f"Created: {anomaly.case_id}")
+
+                    anomaly.refresh_from_db()
+                    anomalies_data.append(anomaly.to_dict())
 
                 else:
 
-                    created_count += 1
-
-                    debug_info.append(
-                        f"Created: {anomaly.case_id}"
-                    )
-
-                anomalies_data.append(
-                    anomaly.to_dict()
-                )
+                    anomalies_data.append({
+                        'id': index + 1,
+                        'caseId': f"C-{index + 1:04d}",
+                        'transactionId': transaction_id,
+                        'document': original_invoice,
+                        'duplicateDocument': duplicate_invoice or '',
+                        'duplicate_invoice_doc': duplicate_invoice or '',
+                        'vendor': vendor_name,
+                        'vendorCode': vendor,
+                        'amount': {
+                            'value': float(amount),
+                            'currency': currency,
+                        },
+                        'riskScore': risk_score,
+                        'riskLevel': risk_level,
+                        'sapModule': 'FI',
+                        'detectedAt': (
+                            detected_at.isoformat()
+                            if hasattr(detected_at, 'isoformat')
+                            else str(detected_at)
+                        ),
+                        'ruleId': rule_id,
+                        'simId': sim_id,
+                        'reviewed': False,
+                        'reviewedBy': None,
+                        'reviewedAt': None,
+                        'notes': None,
+                        'raw': record,
+                    })
 
             except Exception as e:
 
@@ -1116,8 +1143,12 @@ def get_detected_anomalies(request):
             "anomalies": anomalies_data,
 
             "storage_status": {
-                "stored_in_database": True,
-                "table": "sap_detectedanomaly",
+                "stored_in_database": persist,
+                "note": (
+                    "Stored in sap_detectedanomaly"
+                    if persist
+                    else "Display only; pass persist=1 to store"
+                ),
                 "created_new": created_count,
                 "updated_existing": updated_count,
                 "total_processed": len(anomalies_data)
@@ -1345,20 +1376,72 @@ def list_detected_anomalies(request):
         }, status=500)
 
 @csrf_exempt
-@require_http_methods(["GET"])
+@require_http_methods(["GET", "PATCH"])
 def case_detail(request, case_id):
-    """Return a single case detail by case_id."""
+    """Get or update a single case by case_id."""
     try:
         anomaly = DetectedAnomaly.objects.get(case_id=case_id)
-        return JsonResponse({
-            "status": "success",
-            "data": anomaly.to_dict(),
-        })
     except DetectedAnomaly.DoesNotExist:
         return JsonResponse({
             "status": "error",
             "message": f"Case '{case_id}' not found"
         }, status=404)
+
+    if request.method == "GET":
+        return JsonResponse({
+            "status": "success",
+            "data": anomaly.to_dict(),
+        })
+
+    try:
+        body = json.loads(request.body.decode("utf-8") if request.body else "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({
+            "status": "error",
+            "message": "Invalid JSON body"
+        }, status=400)
+
+    try:
+        assignee = body.get("assignee")
+        if assignee:
+            anomaly.assignee = assignee
+            if anomaly.case_status == "New":
+                anomaly.case_status = "Investigating"
+
+        status = body.get("status")
+        if status:
+            valid_statuses = {c[0] for c in DetectedAnomaly.CASE_STATUS_CHOICES}
+            if status not in valid_statuses:
+                return JsonResponse({
+                    "status": "error",
+                    "message": f"Invalid status '{status}'"
+                }, status=400)
+            anomaly.case_status = status
+
+        if "closureStatus" in body:
+            closure = body.get("closureStatus")
+            valid_closure = {c[0] for c in DetectedAnomaly.CLOSURE_STATUS_CHOICES}
+            if closure and closure not in valid_closure:
+                return JsonResponse({
+                    "status": "error",
+                    "message": f"Invalid closure status '{closure}'"
+                }, status=400)
+            anomaly.closure_status = closure or None
+
+        if anomaly.case_status == "Closed":
+            anomaly.reviewed = True
+            anomaly.reviewed_by = anomaly.assignee or anomaly.reviewed_by
+            anomaly.reviewed_at = timezone.now()
+
+        if body.get("notes"):
+            anomaly.notes = body.get("notes")
+
+        anomaly.save()
+
+        return JsonResponse({
+            "status": "success",
+            "data": anomaly.to_dict(),
+        })
     except Exception as e:
         return JsonResponse({
             "status": "error",

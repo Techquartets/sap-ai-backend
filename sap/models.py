@@ -342,6 +342,29 @@ class DetectedAnomaly(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     
+    # Case workflow tracking
+    CASE_STATUS_CHOICES = [
+        ('New', 'New'),
+        ('Investigating', 'Investigating'),
+        ('AI Assisted', 'AI Assisted'),
+        ('Escalated', 'Escalated'),
+        ('Closed', 'Closed'),
+    ]
+    CLOSURE_STATUS_CHOICES = [
+        ('Confirmed', 'Confirmed'),
+        ('False Positive', 'False Positive'),
+        ('No Action Needed', 'No Action Needed'),
+    ]
+
+    assignee = models.CharField(max_length=255, blank=True, default='Unassigned')
+    case_status = models.CharField(max_length=32, choices=CASE_STATUS_CHOICES, default='New')
+    closure_status = models.CharField(
+        max_length=32,
+        choices=CLOSURE_STATUS_CHOICES,
+        blank=True,
+        null=True,
+    )
+
     # Status tracking
     reviewed = models.BooleanField(default=False)
     reviewed_by = models.CharField(max_length=255, blank=True, null=True)
@@ -387,6 +410,8 @@ class DetectedAnomaly(models.Model):
             'caseId': self.case_id,
             'transactionId': self.transaction_id,
             'document': self.document_id,
+            'duplicateDocument': self.duplicate_invoice_doc or '',
+            'duplicate_invoice_doc': self.duplicate_invoice_doc or '',
             'vendor': self.vendor_name,
             'vendorCode': self.vendor_code,
             'amount': {
@@ -399,9 +424,13 @@ class DetectedAnomaly(models.Model):
             'detectedAt': self.detected_at.isoformat(),
             'ruleId': self.rule.id if self.rule else None,
             'simId': self.simulation.sim_id if self.simulation else None,
+            'assignee': self.assignee or 'Unassigned',
+            'caseStatus': self.case_status,
+            'status': self.case_status,
+            'closureStatus': self.closure_status,
             'reviewed': self.reviewed,
             'reviewedBy': self.reviewed_by,
             'reviewedAt': self.reviewed_at.isoformat() if self.reviewed_at else None,
             'notes': self.notes,
-            "raw": self.odata_source
+            'raw': self.odata_source,
         }

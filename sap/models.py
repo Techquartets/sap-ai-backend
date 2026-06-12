@@ -1,5 +1,6 @@
 from django.db import models
 from django.utils import timezone
+from django.contrib.auth.models import User
 
 
 class Rule(models.Model):
@@ -56,7 +57,9 @@ class Rule(models.Model):
     # CDS/SAP code
     cds_code = models.TextField(blank=True, null=True)
     cds_baseinfo = models.TextField(blank=True, null=True)  # Store generated baseinfo JSON for reference
-    cds_xml = models.TextField(blank=True, null=True)  # Store generated ABAP   
+    cds_xml = models.TextField(blank=True, null=True)  # Store generated ABAP
+    cds_srvd = models.TextField(blank=True, null=True)  # OData service definition source
+    cds_srvb = models.TextField(blank=True, null=True)  # OData service binding metadata
     
     # Metadata
     created_date = models.DateTimeField(auto_now_add=True)
@@ -108,6 +111,8 @@ class Rule(models.Model):
             'cdsCode': self.cds_code,
             'cdsBaseinfo': self.cds_baseinfo,
             'cdsXml': self.cds_xml,
+            'cdsSrvd': self.cds_srvd,
+            'cdsSrvb': self.cds_srvb,
             'dynamicParameters': self.dynamic_parameters,
             'createdDate': self.created_date.isoformat(),
             'createdBy': self.created_by,
@@ -404,4 +409,154 @@ class DetectedAnomaly(models.Model):
             'reviewedAt': self.reviewed_at.isoformat() if self.reviewed_at else None,
             'notes': self.notes,
             "raw": self.odata_source
+        }
+
+class SecurityUser(models.Model):
+
+    ROLE_CHOICES = [
+        ('Admin', 'Admin'),
+        ('Investigator', 'Investigator'),
+        ('Analyst', 'Analyst'),
+        ('Manager', 'Manager'),
+        ('Task Processor', 'Task Processor'),
+    ]
+
+    STATUS_CHOICES = [
+        ('Active', 'Active'),
+        ('Locked', 'Locked'),
+    ]
+
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE
+    )
+
+    role = models.CharField(
+        max_length=50,
+        choices=ROLE_CHOICES,
+        default='Analyst'
+    )
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='Active'
+    )
+
+    ip_address = models.CharField(
+        max_length=100,
+        default='0.0.0.0'
+    )
+
+    is_locked = models.BooleanField(
+        default=False
+    )
+
+    created_by = models.CharField(
+        max_length=255,
+        default='System'
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True
+    )
+
+    def __str__(self):
+
+        return f"{self.user.email} - {self.role}"
+
+    def _format_login_time(self, dt):
+        if not dt:
+            return "--:--"
+
+        from django.utils import timezone
+
+        local_dt = timezone.localtime(dt)
+        return local_dt.strftime("%b %d, %H:%M IST")
+
+    def to_dict(self):
+
+        last_login = self.user.last_login
+        login_time = self._format_login_time(last_login)
+
+        return {
+
+            "id": self.id,
+
+            "name": (
+                self.user.first_name
+                if self.user.first_name
+                else self.user.email.split("@")[0]
+            ),
+
+            "email": self.user.email,
+
+            "role": self.role,
+
+            "ip": self.ip_address,
+
+            "loginTime": login_time,
+
+            "lastLogin": login_time,
+
+            "status": self.status,
+
+            "is_locked": self.is_locked,
+
+            "created_at": self.created_at,
+
+            "updated_at": self.updated_at,
+        }
+
+class FailedLoginAttempt(models.Model):
+
+    email = models.EmailField()
+
+    ip_address = models.CharField(
+        max_length=100
+    )
+
+    attempts = models.IntegerField(
+        default=0
+    )
+
+    last_attempt = models.DateTimeField(
+        auto_now=True
+    )
+
+    blocked = models.BooleanField(
+        default=False
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    def __str__(self):
+
+        return f"{self.email} - {self.attempts}"
+
+    def to_dict(self):
+
+        from django.utils import timezone
+
+        local_dt = timezone.localtime(self.last_attempt)
+
+        return {
+
+            "id": self.id,
+
+            "email": self.email,
+
+            "ip": self.ip_address,
+
+            "attempts": self.attempts,
+
+            "lastAttempt": local_dt.strftime("%b %d, %H:%M IST"),
+
+            "blocked": self.blocked
         }

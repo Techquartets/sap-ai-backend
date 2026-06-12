@@ -94,6 +94,8 @@ def rules_list(request):
                 cds_code=body.get('cdsCode', ''),
                 cds_baseinfo=body.get('cdsBaseinfo', ''),
                 cds_xml=body.get('cdsXml', ''),
+                cds_srvd=body.get('cdsSrvd', ''),
+                cds_srvb=body.get('cdsSrvb', ''),
                 created_by=body.get('createdBy', 'API'),
                 deployed_env=body.get('deployedEnv'),
             )
@@ -157,6 +159,10 @@ def rule_detail(request, rule_id):
                 rule.cds_baseinfo = body['cdsBaseinfo']
             if 'cdsXml' in body:
                 rule.cds_xml = body['cdsXml']
+            if 'cdsSrvd' in body:
+                rule.cds_srvd = body['cdsSrvd']
+            if 'cdsSrvb' in body:
+                rule.cds_srvb = body['cdsSrvb']
             if 'deployedEnv' in body:
                 rule.deployed_env = body['deployedEnv']
             if 'activatedAt' in body and body['activatedAt']:
@@ -426,6 +432,8 @@ def deploy_rule(request, rule_id):
         cds_code = body.get("cdsCode")
         cds_baseinfo = body.get("cdsBaseinfo")
         cds_xml = body.get("cdsXml")
+        cds_srvd = body.get("cdsSrvd")
+        cds_srvb = body.get("cdsSrvb")
 
         view_name = body.get("viewName")
 
@@ -489,6 +497,20 @@ def deploy_rule(request, rule_id):
                 "path": f"{base_path}.ddls.xml",
                 "content": cds_xml,
                 "name": "XML Definition"
+            })
+
+        if cds_srvd and cds_srvd.strip():
+            files_to_deploy.append({
+                "path": "src/ZAI_SERVICE.srvd.srvd",
+                "content": cds_srvd,
+                "name": "Service Definition"
+            })
+
+        if cds_srvb and cds_srvb.strip():
+            files_to_deploy.append({
+                "path": "src/ZAI_SERV_BINDING.srvb.srvb",
+                "content": cds_srvb,
+                "name": "Service Binding"
             })
 
         # ---------------------------------------------------------------------

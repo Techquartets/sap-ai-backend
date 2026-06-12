@@ -12,7 +12,18 @@ from .views import (
     complete_fraud_detection_flow,
     get_detected_anomalies,
     list_detected_anomalies,
-    case_detail
+    case_detail,
+    login_api,
+    get_security_stats,
+    get_security_users,
+    create_security_user,
+    delete_security_user,
+    toggle_user_lock,
+    get_failed_logins,
+    create_failed_login,
+    toggle_failed_login_block,
+    delete_failed_login,
+    update_security_user,
 )
 from .rule_views import (
     rules_list,
@@ -47,4 +58,18 @@ urlpatterns = [
     path("rules/<str:rule_id>/deploy/", deploy_rule, name='deploy_rule'),
     path("rules/statistics/", rule_statistics, name='rule_statistics'),
     path("generate-test-data/", generate_test_data, name='generate_test_data'),
+
+
+    # SECURITY AUTHENTICATION APIs
+    path("security/login/", login_api, name="login_api"),
+    path("security/stats/", get_security_stats, name="get_security_stats"),
+    path("security/users/", get_security_users, name="get_security_users"), 
+    path("security/users/create/", create_security_user, name="create_security_user"),
+    path("security/users/<int:user_id>/delete/", delete_security_user, name="delete_security_user"),
+    path("security/users/<int:user_id>/toggle-lock/", toggle_user_lock, name="toggle_user_lock"),
+    path("security/failed-logins/", get_failed_logins, name="get_failed_logins"),
+    path("security/failed-logins/create/", create_failed_login, name="create_failed_login"),
+    path("security/failed-logins/<int:login_id>/toggle-block/", toggle_failed_login_block, name="toggle_failed_login_block"),
+    path("security/failed-logins/<int:login_id>/delete/", delete_failed_login, name="delete_failed_login"),
+    path("security/users/<int:user_id>/update/", update_security_user, name="update_security_user"),
 ]

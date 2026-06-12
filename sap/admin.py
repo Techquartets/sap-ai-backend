@@ -7,6 +7,8 @@ from .models import (
     RuleExecution,
     Alert,
     DetectedAnomaly,
+    SecurityUser,
+    FailedLoginAttempt,
 )
 
 # ─────────────────────────────────────────────
@@ -306,4 +308,138 @@ class RuleSimulationAdmin(admin.ModelAdmin):
 
     readonly_fields = (
         "run_at",
+    )
+
+# ─────────────────────────────────────────────
+# SECURITY USER ADMIN
+# ─────────────────────────────────────────────
+
+@admin.register(SecurityUser)
+class SecurityUserAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id",
+        "get_username",
+        "role",
+        "status",
+        "ip_address",
+        "is_locked",
+        "created_by",
+        "created_at",
+    )
+
+    list_filter = (
+        "role",
+        "status",
+        "created_at",
+    )
+
+    search_fields = (
+    "user__username",
+    "user__email",
+    "user__first_name",
+    "role",
+    "ip_address",
+)
+
+    readonly_fields = (
+        "created_at",
+        "updated_at",
+    )
+
+    ordering = ("-created_at",)
+
+    fieldsets = (
+
+        ("User Information", {
+
+            "fields": (
+                "user",
+                "role",
+                "status",
+                "is_locked",
+            )
+        }),
+
+        ("Network Information", {
+
+            "fields": (
+                "ip_address",
+            )
+        }),
+
+        ("Audit Information", {
+
+            "fields": (
+                "created_by",
+                "created_at",
+                "updated_at",
+            )
+        }),
+    )
+
+    def get_username(self, obj):
+
+        return obj.user.email
+
+    get_username.short_description = "Username"
+
+# ─────────────────────────────────────────────
+# FAILED LOGIN ATTEMPT ADMIN
+# ─────────────────────────────────────────────
+
+@admin.register(FailedLoginAttempt)
+class FailedLoginAttemptAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id",
+        "email",
+        "ip_address",
+        "attempts",
+        "blocked",
+        "last_attempt",
+    )
+
+    list_filter = (
+        "blocked",
+        "last_attempt",
+    )
+
+    search_fields = (
+        "email",
+        "ip_address",
+    )
+
+    readonly_fields = (
+        "created_at",
+        "last_attempt",
+    )
+
+    ordering = ("-last_attempt",)
+
+    fieldsets = (
+
+        ("Login Information", {
+
+            "fields": (
+                "email",
+                "ip_address",
+            )
+        }),
+
+        ("Security", {
+
+            "fields": (
+                "attempts",
+                "blocked",
+            )
+        }),
+
+        ("Timestamps", {
+
+            "fields": (
+                "created_at",
+                "last_attempt",
+            )
+        }),
     )

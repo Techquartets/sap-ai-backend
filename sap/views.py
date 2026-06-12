@@ -420,6 +420,8 @@ def rule_agent_api(request):
             "cdsCode": artifacts.get("cdsCode") or state.get("cds_code"),
             "cdsBaseinfo": artifacts.get("cdsBaseinfo") or state.get("cds_baseinfo"),
             "cdsXml": artifacts.get("cdsXml") or state.get("cds_xml"),
+            "cdsSrvd": state.get("cds_srvd_text"),
+            "cdsSrvb": state.get("cds_srvb_text"),
             "dynamicParameters": dynamic_parameters,
             "threshold": collected.get("amount_threshold", 50000),
             "timeDiff": collected.get("days_difference", 7),

@@ -57,7 +57,9 @@ class Rule(models.Model):
     # CDS/SAP code
     cds_code = models.TextField(blank=True, null=True)
     cds_baseinfo = models.TextField(blank=True, null=True)  # Store generated baseinfo JSON for reference
-    cds_xml = models.TextField(blank=True, null=True)  # Store generated ABAP   
+    cds_xml = models.TextField(blank=True, null=True)  # Store generated ABAP
+    cds_srvd = models.TextField(blank=True, null=True)  # OData service definition source
+    cds_srvb = models.TextField(blank=True, null=True)  # OData service binding metadata
     
     # Metadata
     created_date = models.DateTimeField(auto_now_add=True)
@@ -109,6 +111,8 @@ class Rule(models.Model):
             'cdsCode': self.cds_code,
             'cdsBaseinfo': self.cds_baseinfo,
             'cdsXml': self.cds_xml,
+            'cdsSrvd': self.cds_srvd,
+            'cdsSrvb': self.cds_srvb,
             'dynamicParameters': self.dynamic_parameters,
             'createdDate': self.created_date.isoformat(),
             'createdBy': self.created_by,

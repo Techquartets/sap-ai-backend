@@ -687,55 +687,104 @@ def rule_statistics(request):
 @require_http_methods(["POST"])
 def generate_test_data(request):
     """
-    Generate synthetic test data for a CDS view using the test data agent
+    Generate synthetic test data + a Markdown walkthrough for a CDS view by
+    invoking the LangGraph agent in `sap-ai-agent/generate_test_data_agent/`
+    in-process.
+
+    Both `rule_agent` and `generate_test_data_agent` expose a top-level package
+    named `agent`, so we snapshot and clear any cached `agent`/`agent.*` entries
+    from `sys.modules` around the import to avoid resolving to the wrong sibling
+    package.
     """
     try:
         body = json.loads(request.body)
-        cds_source = body.get('cdsSource')
-        rule_context = body.get('ruleContext', '')
-
-        if not cds_source:
-            return JsonResponse({'status': 'error', 'message': 'cdsSource is required'}, status=400)
-
-        # Call the run.py script as subprocess
-        import subprocess
-        import os
-        
-        script_path = os.path.join(os.path.dirname(__file__), '..', '..', 'AI-Powered-Smart-Screener-agent', 'generate_test_data_agent', 'run.py')
-        
-        # Prepare command
-        cmd = [
-            'python', script_path,
-            '--cds-source', cds_source,
-            '--rule-context', rule_context,
-            '--output-format', 'json'
-        ]
-        
-        # Run the subprocess
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            cwd=os.path.dirname(script_path)
-        )
-        
-        if result.returncode != 0:
-            return JsonResponse({
-                'status': 'error', 
-                'message': f'Script execution failed: {result.stderr}'
-            }, status=500)
-        
-        # Parse the JSON output
-        try:
-            output_data = json.loads(result.stdout.strip())
-            return JsonResponse(output_data)
-        except json.JSONDecodeError:
-            return JsonResponse({
-                'status': 'error',
-                'message': 'Invalid JSON output from script'
-            }, status=500)
-
     except json.JSONDecodeError:
         return JsonResponse({'status': 'error', 'message': 'Invalid JSON'}, status=400)
+
+    cds_source = (body.get('cdsSource') or '').strip()
+    rule_context = (body.get('ruleContext') or '').strip()
+
+    if not cds_source:
+        return JsonResponse(
+            {'status': 'error', 'message': 'cdsSource is required'},
+            status=400,
+        )
+
+    import os
+    import sys
+
+    agent_root = os.path.abspath(
+        os.path.join(
+            os.path.dirname(__file__),
+            '..',
+            '..',
+            'sap-ai-agent',
+            'generate_test_data_agent',
+        )
+    )
+
+    if not os.path.isdir(agent_root):
+        return JsonResponse(
+            {
+                'status': 'error',
+                'message': f'generate_test_data_agent not found at {agent_root}',
+            },
+            status=500,
+        )
+
+    saved_modules = {
+        name: mod
+        for name, mod in list(sys.modules.items())
+        if name == 'agent' or name.startswith('agent.')
+    }
+    for name in saved_modules:
+        sys.modules.pop(name, None)
+
+    inserted_path = False
+    if agent_root not in sys.path:
+        sys.path.insert(0, agent_root)
+        inserted_path = True
+
+    try:
+        from agent.graph import build_graph
+        from langchain_core.messages import AIMessage  # noqa: F401  (type ref)
+
+        graph = build_graph()
+        state = graph.invoke(
+            {
+                'messages': [],
+                'cds_source': cds_source,
+                'rule_context': rule_context,
+                'session_ended': False,
+            }
+        )
+
+        output = ''
+        if state.get('messages'):
+            last_msg = state['messages'][-1]
+            output = getattr(last_msg, 'content', '') or ''
+
+        return JsonResponse({
+            'status': 'success',
+            'data': {'output': output},
+        })
+
     except Exception as e:
-        return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
+        return JsonResponse(
+            {'status': 'error', 'message': str(e)},
+            status=500,
+        )
+
+    finally:
+        # Restore module state so a subsequent call to `rule_agent_api` still
+        # resolves to the rule_agent's `agent` package.
+        for name in list(sys.modules.keys()):
+            if name == 'agent' or name.startswith('agent.'):
+                sys.modules.pop(name, None)
+        for name, mod in saved_modules.items():
+            sys.modules[name] = mod
+        if inserted_path:
+            try:
+                sys.path.remove(agent_root)
+            except ValueError:
+                pass

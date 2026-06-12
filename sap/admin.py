@@ -316,7 +316,6 @@ class RuleSimulationAdmin(admin.ModelAdmin):
 
 @admin.register(SecurityUser)
 class SecurityUserAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "get_username",
@@ -327,13 +326,11 @@ class SecurityUserAdmin(admin.ModelAdmin):
         "created_by",
         "created_at",
     )
-
     list_filter = (
         "role",
         "status",
         "created_at",
     )
-
     search_fields = (
     "user__username",
     "user__email",
@@ -341,14 +338,11 @@ class SecurityUserAdmin(admin.ModelAdmin):
     "role",
     "ip_address",
 )
-
     readonly_fields = (
         "created_at",
         "updated_at",
     )
-
     ordering = ("-created_at",)
-
     fieldsets = (
 
         ("User Information", {
@@ -360,14 +354,12 @@ class SecurityUserAdmin(admin.ModelAdmin):
                 "is_locked",
             )
         }),
-
         ("Network Information", {
 
             "fields": (
                 "ip_address",
             )
         }),
-
         ("Audit Information", {
 
             "fields": (
@@ -379,7 +371,6 @@ class SecurityUserAdmin(admin.ModelAdmin):
     )
 
     def get_username(self, obj):
-
         return obj.user.email
 
     get_username.short_description = "Username"
@@ -390,7 +381,6 @@ class SecurityUserAdmin(admin.ModelAdmin):
 
 @admin.register(FailedLoginAttempt)
 class FailedLoginAttemptAdmin(admin.ModelAdmin):
-
     list_display = (
         "id",
         "email",
@@ -399,26 +389,20 @@ class FailedLoginAttemptAdmin(admin.ModelAdmin):
         "blocked",
         "last_attempt",
     )
-
     list_filter = (
         "blocked",
         "last_attempt",
     )
-
     search_fields = (
         "email",
         "ip_address",
     )
-
     readonly_fields = (
         "created_at",
         "last_attempt",
     )
-
     ordering = ("-last_attempt",)
-
     fieldsets = (
-
         ("Login Information", {
 
             "fields": (
@@ -426,7 +410,6 @@ class FailedLoginAttemptAdmin(admin.ModelAdmin):
                 "ip_address",
             )
         }),
-
         ("Security", {
 
             "fields": (
@@ -434,7 +417,6 @@ class FailedLoginAttemptAdmin(admin.ModelAdmin):
                 "blocked",
             )
         }),
-
         ("Timestamps", {
 
             "fields": (

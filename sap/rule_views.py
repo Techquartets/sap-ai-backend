@@ -591,9 +591,7 @@ def deploy_rule(request, rule_id):
         # ---------------------------------------------------------------------
 
         rule.status = "DEPLOYED"
-
         rule.lifecycle = "DEPLOYED"
-
         rule.deployed_env = environment
 
         # Optional fields if present in model

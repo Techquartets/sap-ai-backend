@@ -638,8 +638,6 @@ def complete_fraud_detection_flow(request):
         }, status=500)
 
 
-
-
 def parse_sap_date(date_str):
     """Convert SAP /Date(XXXXXXXXXX)/ to Python datetime"""
     if not date_str:
@@ -882,8 +880,7 @@ def get_detected_anomalies(request):
             "trace": traceback.format_exc()[:500]
         }, status=500)
 
-
-        
+     
 def calculate_risk_score(amount, change_type, record):
     """
     Calculate risk score for an anomaly based on heuristics
@@ -1104,13 +1101,11 @@ def case_detail(request, case_id):
 # SECURITY AUTHENTICATION APIs
 # ─────────────────────────────────────────────
 
-
 def _get_client_ip(request):
     forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
     if forwarded:
         return forwarded.split(",")[0].strip()
     return request.META.get("REMOTE_ADDR", "0.0.0.0")
-
 
 def _is_email_blocked(email):
     if not email:
@@ -1120,7 +1115,6 @@ def _is_email_blocked(email):
         email__iexact=email,
         blocked=True,
     ).exists()
-
 
 def _sync_security_user_block(email, blocked):
     try:
@@ -1134,7 +1128,6 @@ def _sync_security_user_block(email, blocked):
         security_user.status = "Locked"
         security_user.is_locked = True
         security_user.save()
-
 
 def _record_failed_login(email, ip_address):
     if not email:
@@ -1278,21 +1271,14 @@ def login_api(request):
         user.refresh_from_db()
 
         return JsonResponse({
-
             "status": "success",
-
             "user": security_user.to_dict()
-
         })
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
-
         }, status=500)
 
 
@@ -1301,35 +1287,23 @@ def login_api(request):
 @csrf_exempt
 @require_http_methods(["GET"])
 def get_security_users(request):
-
     try:
-
         users = SecurityUser.objects.all().order_by("id")
-
         data = []
-
         for user in users:
-
             data.append(
                 user.to_dict()
             )
 
         return JsonResponse({
-
             "status": "success",
-
             "users": data
-
         })
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
-
         }, status=500)
 
 
@@ -1340,7 +1314,6 @@ def get_security_users(request):
 def create_security_user(request):
 
     try:
-
         body = json.loads(request.body)
 
         email = body.get("email")
@@ -1349,31 +1322,22 @@ def create_security_user(request):
         name = body.get("name")
 
         if not email or not password or not role:
-
             return JsonResponse({
-
                 "status": "error",
-
                 "message": "Missing required fields"
-
             }, status=400)
 
         # CHECK EXISTING USER
 
         if User.objects.filter(username=email).exists():
-
             return JsonResponse({
-
                 "status": "error",
-
                 "message": "User already exists"
-
             }, status=400)
 
         # CREATE DJANGO USER
 
         django_user = User.objects.create_user(
-
             username=email,
             email=email,
             password=password,
@@ -1383,36 +1347,23 @@ def create_security_user(request):
         # CREATE SECURITY USER
 
         security_user = SecurityUser.objects.create(
-
             user=django_user,
-
             role=role,
-
             status="Active",
-
             ip_address=_get_client_ip(request),
-
             is_locked=False
         )
 
         return JsonResponse({
-
             "status": "success",
-
             "message": "User created",
-
             "user": security_user.to_dict()
-
         })
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
-
         }, status=500)
 
 # UPDATE USER
@@ -1422,64 +1373,46 @@ def create_security_user(request):
 def update_security_user(request, user_id):
 
     try:
-
         security_user = SecurityUser.objects.get(
             id=user_id
         )
-
         body = json.loads(request.body)
-
         email = body.get("email")
         role = body.get("role")
         name = body.get("name")
 
         # update django user
         if email:
-
             security_user.user.email = email
             security_user.user.username = email
 
         if name:
-
             security_user.user.first_name = name
 
         security_user.user.save()
 
         # update security fields
         if role:
-
             security_user.role = role
 
         security_user.save()
 
         return JsonResponse({
-
             "status": "success",
-
             "message": "User updated",
-
             "user": security_user.to_dict()
-
         })
 
     except SecurityUser.DoesNotExist:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": "User not found"
-
         }, status=404)
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
-
         }, status=500)
 
 # DELETE USER
@@ -1489,39 +1422,25 @@ def update_security_user(request, user_id):
 def delete_security_user(request, user_id):
 
     try:
-
         security_user = SecurityUser.objects.get(
             id=user_id
         )
-
         security_user.user.delete()
-
         return JsonResponse({
-
             "status": "success",
-
             "message": "User deleted"
-
         })
 
     except SecurityUser.DoesNotExist:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": "User not found"
-
         }, status=404)
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
-
         }, status=500)
 
 
@@ -1538,7 +1457,6 @@ def toggle_user_lock(request, user_id):
 
     try:
         security_user = SecurityUser.objects.get(id=user_id)
-
         if security_user.status == "Active":
             security_user.status = "Locked"
             security_user.is_locked = True
@@ -1566,30 +1484,21 @@ def toggle_user_lock(request, user_id):
 def get_failed_logins(request):
 
     try:
-
         failed_logins = FailedLoginAttempt.objects.all().order_by(
             "-last_attempt"
         )
-
         data = []
-
         for item in failed_logins:
-
             data.append(item.to_dict())
 
         return JsonResponse({
-
             "status": "success",
-
             "failedLogins": data
         })
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
         }, status=500)
 
@@ -1598,43 +1507,27 @@ def get_failed_logins(request):
 def create_failed_login(request):
 
     try:
-
         body = json.loads(request.body)
-
         email = body.get("email")
-
         ip_address = body.get("ip")
-
         attempts = body.get("attempts", 1)
-
         blocked = body.get("blocked", False)
-
         failed_login = FailedLoginAttempt.objects.create(
-
             email=email,
-
             ip_address=ip_address,
-
             attempts=attempts,
-
             blocked=blocked
         )
 
         return JsonResponse({
-
             "status": "success",
-
             "message": "Failed login created",
-
             "data": failed_login.to_dict()
         })
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
         }, status=500)
 
@@ -1643,13 +1536,10 @@ def create_failed_login(request):
 def toggle_failed_login_block(request, login_id):
 
     try:
-
         failed_login = FailedLoginAttempt.objects.get(
             id=login_id
         )
-
         failed_login.blocked = not failed_login.blocked
-
         failed_login.save()
 
         _sync_security_user_block(
@@ -1658,27 +1548,19 @@ def toggle_failed_login_block(request, login_id):
         )
 
         return JsonResponse({
-
             "status": "success",
-
             "data": failed_login.to_dict()
         })
 
     except FailedLoginAttempt.DoesNotExist:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": "Record not found"
         }, status=404)
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
         }, status=500)
 
@@ -1687,7 +1569,6 @@ def toggle_failed_login_block(request, login_id):
 def delete_failed_login(request, login_id):
 
     try:
-
         failed_login = FailedLoginAttempt.objects.get(
             id=login_id
         )
@@ -1695,26 +1576,18 @@ def delete_failed_login(request, login_id):
         failed_login.delete()
 
         return JsonResponse({
-
             "status": "success",
-
             "message": "Failed login deleted"
         })
 
     except FailedLoginAttempt.DoesNotExist:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": "Record not found"
         }, status=404)
 
     except Exception as e:
-
         return JsonResponse({
-
             "status": "error",
-
             "message": str(e)
         }, status=500)

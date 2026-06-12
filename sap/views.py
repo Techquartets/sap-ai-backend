@@ -74,6 +74,58 @@ def parse_ai_response_artifacts(ai_reply):
     return artifacts
 
 
+def extract_cds_view_name(cds_code):
+    """Return the CDS view/entity name from ABAP DDL (`define view` or `define view entity`)."""
+    if not cds_code:
+        return None
+
+    for pattern in (
+        r"define\s+view\s+entity\s+(\w+)",
+        r"define\s+view\s+(\w+)",
+    ):
+        match = re.search(pattern, cds_code, re.IGNORECASE)
+        if match:
+            return match.group(1)
+
+    return None
+
+def resolve_rule_cds_view_name(rule=None, rule_id=None):
+    """
+    Resolve the OData CDS entity name for a rule.
+    Priority: dynamic_parameters.VIEW → parse cds_code → None.
+    """
+    if rule is None and rule_id:
+        try:
+            rule = Rule.objects.get(id=rule_id)
+        except Rule.DoesNotExist:
+            rule = None
+
+    if not rule:
+        return None
+
+    dynamic = rule.dynamic_parameters or {}
+    if isinstance(dynamic, dict):
+        view = (dynamic.get('VIEW') or '').strip()
+        if view:
+            return view
+
+    return extract_cds_view_name(rule.cds_code or '')
+
+
+def build_cds_odata_path(view_name, dyn_param='', result_set='Set'):
+    """
+    Build OData v2 path for a published CDS view.
+    Example:
+        /sap/opu/odata/sap/ZAI_DUPL_INV1_CDS/ZAI_DUPL_INV1(p_budat_from=...)/Set
+    """
+    param_segment = f"({dyn_param})" if dyn_param else "()"
+    return (
+        f"/sap/opu/odata/sap/{view_name}_CDS/"
+        f"{view_name}{param_segment}/"
+        f"{result_set}"
+    )
+
+
 def extract_dynamic_parameters_from_cds(cds_code):
     """
     Extract CDS parameters directly from ABAP CDS source.
@@ -100,14 +152,7 @@ def extract_dynamic_parameters_from_cds(cds_code):
         return None
 
     try:
-        # Extract view name
-        view_match = re.search(
-            r"define\s+view\s+entity\s+(\w+)",
-            cds_code,
-            re.IGNORECASE
-        )
-
-        view_name = view_match.group(1) if view_match else None
+        view_name = extract_cds_view_name(cds_code)
 
         # Extract parameter block
         param_block_match = re.search(
@@ -676,16 +721,61 @@ def parse_sap_date(date_str):
     return None
 
 
+def build_anomaly_preview(
+    index,
+    *,
+    original_invoice,
+    duplicate_invoice,
+    transaction_id,
+    vendor_name,
+    vendor,
+    amount,
+    currency,
+    risk_score,
+    risk_level,
+    detected_at,
+    record,
+    rule_id=None,
+    sim_id=None,
+):
+    """Build a frontend-compatible anomaly payload without persisting to DB."""
+    detected_iso = (
+        detected_at.isoformat()
+        if hasattr(detected_at, 'isoformat')
+        else detected_at
+    )
+    return {
+        'id': f"preview-{index}",
+        'caseId': f"PREVIEW-{index + 1:04d}",
+        'transactionId': transaction_id,
+        'document': original_invoice,
+        'duplicateDocument': duplicate_invoice or '',
+        'vendor': vendor_name,
+        'vendorCode': vendor,
+        'amount': {
+            'value': amount,
+            'currency': currency,
+        },
+        'riskScore': risk_score,
+        'riskLevel': risk_level,
+        'sapModule': 'FI',
+        'detectedAt': detected_iso,
+        'ruleId': rule_id,
+        'simId': sim_id,
+        'raw': record,
+    }
+
+
 @csrf_exempt
 @require_http_methods(["GET"])
 def get_detected_anomalies(request):
     """
-    Dynamic SAP OData anomaly ingestion endpoint.
+    Dynamic SAP OData anomaly preview endpoint.
 
     Features:
     - Dynamically detects SAP fields
     - Works across multiple CDS views
-    - Stores anomalies in DB
+    - Returns anomalies for display only (no database persistence)
     - Handles duplicate invoice CDS generically
     """
 
@@ -814,27 +904,35 @@ def get_detected_anomalies(request):
             limit = 100
 
         # --------------------------------------------------
+        # Resolve CDS view + OData path from rule
+        # --------------------------------------------------
+
+        rule = None
+        if rule_id:
+            try:
+                rule = Rule.objects.get(id=rule_id)
+            except Rule.DoesNotExist:
+                pass
+
+        cds_view_name = resolve_rule_cds_view_name(rule=rule, rule_id=rule_id)
+        if not cds_view_name:
+            return JsonResponse({
+                'status': 'error',
+                'message': (
+                    'Could not determine CDS view name for this rule. '
+                    'Ensure the rule has cdsCode or dynamicParameters.VIEW set.'
+                ),
+                'type': 'missing_cds_view',
+            }, status=400)
+
+        dyn_param = build_dynamic_sap_params(request.GET)
+        odata_endpoint = build_cds_odata_path(cds_view_name, dyn_param)
+
+        # --------------------------------------------------
         # SAP Client
         # --------------------------------------------------
 
         client = SAPClient()
-
-    
-        dyn_param = build_dynamic_sap_params(request.GET)
-        ODATA_ENDPOINT = (
-            # "http://183.82.106.151:8077/sap/opu/odata/sap/"
-            "/sap/opu/odata/sap/ZAI_DUPL_INV1_CDS/"
-            f"ZAI_DUPL_INV1({dyn_param})"
-            "/Set?$format=json"
-        )
-        # Dynamic CDS endpoint
-        # ODATA_ENDPOINT = (
-        #     "/sap/opu/odata/sap/ZAI_DUPL_INV1_CDS/"
-        #     "ZAI_DUPL_INV1("
-        #     "p_budat_from=datetime'2025-01-01T00:00:00',"
-        #     "p_budat_to=datetime'2026-05-15T00:00:00'"
-        #     ")"
-        # )
 
         odata_params = {
             '$format': 'json',
@@ -846,7 +944,7 @@ def get_detected_anomalies(request):
         # --------------------------------------------------
 
         odata_results = client.get(
-            ODATA_ENDPOINT,
+            odata_endpoint,
             params=odata_params
         )
 
@@ -856,33 +954,11 @@ def get_detected_anomalies(request):
         # Stats
         # --------------------------------------------------
 
-        created_count = 0
-        updated_count = 0
         skipped_count = 0
         error_count = 0
 
         anomalies_data = []
         debug_info = []
-
-        # --------------------------------------------------
-        # Optional Relations
-        # --------------------------------------------------
-
-        rule = None
-
-        if rule_id:
-            try:
-                rule = Rule.objects.get(id=rule_id)
-            except:
-                pass
-
-        simulation = None
-
-        if sim_id:
-            try:
-                simulation = RuleSimulation.objects.get(sim_id=sim_id)
-            except:
-                pass
 
         # --------------------------------------------------
         # Process SAP Records
@@ -1011,72 +1087,23 @@ def get_detected_anomalies(request):
                     f"TXN-{original_invoice}-{duplicate_invoice}"
                 )
 
-                # ------------------------------------------
-                # DB Storage
-                # ------------------------------------------
-
-                anomaly, created = (
-                    DetectedAnomaly.objects.get_or_create(
-                        original_invoice_doc=original_invoice,
-                        duplicate_invoice_doc=duplicate_invoice,
-                        defaults={
-                            'case_id': '',
-                            'transaction_id': transaction_id,
-                            'document_id': original_invoice,
-                            'vendor_name': vendor_name,
-                            'vendor_code': vendor,
-                            'amount': amount,
-                            'currency': currency,
-                            'risk_score': risk_score,
-                            'risk_level': risk_level,
-                            'sap_module': 'FI',
-                            'rule': rule,
-                            'simulation': simulation,
-                            'detected_at': detected_at,
-                            'odata_source': record
-                        }
-                    )
-                )
-
-                # ------------------------------------------
-                # Update Existing
-                # ------------------------------------------
-
-                if not created:
-
-                    anomaly.transaction_id = transaction_id
-                    anomaly.document_id = original_invoice
-                    anomaly.vendor_name = vendor_name
-                    anomaly.vendor_code = vendor
-                    anomaly.amount = amount
-                    anomaly.currency = currency
-                    anomaly.risk_score = risk_score
-                    anomaly.risk_level = risk_level
-                    anomaly.sap_module = 'FI'
-                    anomaly.rule = rule
-                    anomaly.simulation = simulation
-                    anomaly.detected_at = detected_at
-                    anomaly.odata_source = record
-                    anomaly.updated_at = datetime.now()
-
-                    anomaly.save()
-
-                    updated_count += 1
-
-                    debug_info.append(
-                        f"Updated: {anomaly.case_id}"
-                    )
-
-                else:
-
-                    created_count += 1
-
-                    debug_info.append(
-                        f"Created: {anomaly.case_id}"
-                    )
-
                 anomalies_data.append(
-                    anomaly.to_dict()
+                    build_anomaly_preview(
+                        len(anomalies_data),
+                        original_invoice=original_invoice,
+                        duplicate_invoice=duplicate_invoice,
+                        transaction_id=transaction_id,
+                        vendor_name=vendor_name,
+                        vendor=vendor,
+                        amount=amount,
+                        currency=currency,
+                        risk_score=risk_score,
+                        risk_level=risk_level,
+                        detected_at=detected_at,
+                        record=record,
+                        rule_id=rule_id,
+                        sim_id=sim_id,
+                    )
                 )
 
             except Exception as e:
@@ -1102,26 +1129,13 @@ def get_detected_anomalies(request):
             ),
 
             "count": len(anomalies_data),
-
-            "created": created_count,
-
-            "updated": updated_count,
-
             "skipped": skipped_count,
-
             "errors": error_count,
-
             "total_records": len(odata_records),
-
             "anomalies": anomalies_data,
-
-            "storage_status": {
-                "stored_in_database": True,
-                "table": "sap_detectedanomaly",
-                "created_new": created_count,
-                "updated_existing": updated_count,
-                "total_processed": len(anomalies_data)
-            },
+            "preview": True,
+            "cdsView": cds_view_name,
+            "odataEndpoint": odata_endpoint,
 
             "sample_fields": (
                 list(odata_records[0].keys())

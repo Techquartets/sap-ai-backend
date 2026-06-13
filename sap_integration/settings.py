@@ -23,8 +23,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Add AI Agent path to Python path
 # BASE_DIR = Backend, so we go up one level to workspace root
 WORKSPACE_ROOT = BASE_DIR.parent
-AGENT_PATH = WORKSPACE_ROOT / "AI-Powered-Smart-Screener-agent" / "rule_agent"
-sys.path.insert(0, str(AGENT_PATH))
+AGENT_PATH = WORKSPACE_ROOT / "sap-ai-agent" / "rule_agent"
+if AGENT_PATH.is_dir():
+    sys.path.insert(0, str(AGENT_PATH))
 
 
 # Quick-start development settings - unsuitable for production

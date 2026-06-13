@@ -7,3 +7,6 @@ __pycache__/
 .venv/
 venv*/
 env/
+
+# Local SQLite database
+db.sqlite3

@@ -150,23 +150,52 @@ def extract_dynamic_parameters_from_cds(cds_code):
         print("ERROR extracting CDS parameters:", str(e))
         return None
 
-def _ensure_rule_agent_path():
-    agent_path = None
-
+def _rule_agent_root_path():
     if hasattr(settings, 'AGENT_PATH') and settings.AGENT_PATH:
-        agent_path = os.fspath(settings.AGENT_PATH)
-    else:
-        # Fallback: BASE_DIR is Backend, WORKSPACE_ROOT is parent
-        workspace_root = os.path.dirname(settings.BASE_DIR)
-        agent_path = os.path.join(workspace_root, 'AI-Powered-Smart-Screener-agent', 'rule_agent')
+        return os.path.abspath(os.fspath(settings.AGENT_PATH))
+    workspace_root = os.path.dirname(settings.BASE_DIR)
+    return os.path.abspath(
+        os.path.join(workspace_root, 'sap-ai-agent', 'rule_agent')
+    )
 
-    # Verify path exists
+
+def _ensure_rule_agent_path():
+    agent_path = _rule_agent_root_path()
+
     if agent_path and os.path.isdir(agent_path):
         if agent_path not in sys.path:
             sys.path.insert(0, agent_path)
         return True
-    
+
     return False
+
+
+def _initial_rule_agent_state():
+    return {
+        "messages": [],
+        "cds_flow_started": False,
+        "intent": None,
+        "required_fields": None,
+        "collected_fields": {},
+        "missing_fields": [],
+        "explained": False,
+        "approved": False,
+        "cds_delivered": False,
+        "cds_review_done": False,
+        "session_ended": False,
+        "cds_code": None,
+        "summary_human_count": 0,
+        "cds_syntax_status": None,
+        "cds_syntax_issues": [],
+        "cds_syntax_retries": 0,
+        "cds_syntax_review_done": False,
+        "params_phase": None,
+        "cds_parameter_inputs": {},
+        "cds_parameters": [],
+        "parameters_collection_done": False,
+        "reference_examples_text": None,
+        "reference_examples_meta": [],
+    }
 
 
 def _reload_rule_agent_modules():
@@ -366,97 +395,101 @@ def rule_agent_api(request):
         if not session_id:
             session_id = "default"
 
-        # Dynamic import
-        import sys
-        import os
+        agent_root = _rule_agent_root_path()
+        if not os.path.isdir(agent_root):
+            return JsonResponse({
+                "status": "error",
+                "message": f"rule_agent not found at {agent_root}",
+            }, status=500)
 
-        AGENT_PATH = os.path.abspath(
-            os.path.join(
-                os.path.dirname(__file__),
-                "..",
-                "..",
-                "AI-Powered-Smart-Screener-agent",
-                "rule_agent"
-            )
-        )
+        saved_modules = {
+            name: mod
+            for name, mod in list(sys.modules.items())
+            if name == 'agent' or name.startswith('agent.')
+        }
+        for name in saved_modules:
+            sys.modules.pop(name, None)
 
-        if AGENT_PATH not in sys.path:
-            sys.path.insert(0, AGENT_PATH)
+        inserted_path = False
+        if agent_root not in sys.path:
+            sys.path.insert(0, agent_root)
+            inserted_path = True
 
-        from agent.graph import build_graph
+        try:
+            from agent.graph import build_graph
 
-        graph = build_graph()
+            graph = build_graph()
 
-        # Restore previous state
-        state = CHAT_STATES.get(session_id)
+            # Restore previous state
+            state = CHAT_STATES.get(session_id)
 
-        # First conversation
-        if not state:
-            state = {
-                "messages": [],
-                "intent": None,
-                "required_fields": None,
-                "collected_fields": {},
-                "missing_fields": [],
-                "explained": False,
-                "approved": False,
-                "cds_delivered": False,
-                "cds_review_done": False,
-                "session_ended": False,
-                "cds_code": None,
+            # First conversation
+            if not state:
+                state = _initial_rule_agent_state()
+
+            # Invoke graph with previous state
+            messages = list(state.get("messages", [])) + [HumanMessage(content=user_input)]
+            state = graph.invoke({
+                **state,
+                "messages": messages
+            })
+
+            # Save updated state
+            CHAT_STATES[session_id] = state
+
+            # Extract latest AI message
+            ai_reply = ""
+
+            if state.get("messages"):
+                last_msg = state["messages"][-1]
+                ai_reply = getattr(last_msg, "content", "")
+
+            # Parse artifacts from AI response (cdsCode, cdsBaseinfo, cdsXml, dynamicParameters)
+            artifacts = parse_ai_response_artifacts(ai_reply)
+            dynamic_parameters = extract_dynamic_parameters_from_cds(artifacts.get("cdsCode"))
+
+            # Debug logging
+            print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}")
+            if artifacts.get('cdsBaseinfo'):
+                print(f"DEBUG: cdsBaseinfo length: {len(artifacts['cdsBaseinfo'])}")
+            if artifacts.get('cdsXml'):
+                print(f"DEBUG: cdsXml length: {len(artifacts['cdsXml'])}")
+            if dynamic_parameters:
+                print(f"DEBUG: Found dynamic_parameters with {len(dynamic_parameters.get('LIST', []))} parameters")
+
+            collected = state.get("collected_fields", {})
+            print("DEBUG dynamic_parameters =", json.dumps(dynamic_parameters, indent=2))
+
+            response_data = {
+                "status": "success",
+                "reply": ai_reply,
+                "type": "rule_result" if state.get("cds_code") else "info",
+                "module": collected.get("module", "FI"),
+                "riskScore": collected.get("risk_score", 75),
+                "cdsCode": artifacts.get("cdsCode") or state.get("cds_code"),
+                "cdsBaseinfo": artifacts.get("cdsBaseinfo") or state.get("cds_baseinfo"),
+                "cdsXml": artifacts.get("cdsXml") or state.get("cds_xml"),
+                "dynamicParameters": dynamic_parameters,
+                "threshold": collected.get("amount_threshold", 50000),
+                "timeDiff": collected.get("days_difference", 7),
             }
 
-        # Invoke graph with previous state
-        messages = list(state.get("messages", [])) + [HumanMessage(content=user_input)]
-        state = graph.invoke({
-            **state,
-            "messages": messages
-        })
+            if state.get("session_ended") or state.get("cds_delivered"):
+                CHAT_STATES.pop(session_id, None)
 
-        # Save updated state
-        CHAT_STATES[session_id] = state
+            return JsonResponse(response_data)
 
-        # Extract latest AI message
-        ai_reply = ""
-
-        if state.get("messages"):
-            last_msg = state["messages"][-1]
-            ai_reply = getattr(last_msg, "content", "")
-
-        # Parse artifacts from AI response (cdsCode, cdsBaseinfo, cdsXml, dynamicParameters)
-        artifacts = parse_ai_response_artifacts(ai_reply)
-        dynamic_parameters = extract_dynamic_parameters_from_cds(artifacts.get("cdsCode"))
-        
-        # Debug logging
-        print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}")
-        if artifacts.get('cdsBaseinfo'):
-            print(f"DEBUG: cdsBaseinfo length: {len(artifacts['cdsBaseinfo'])}")
-        if artifacts.get('cdsXml'):
-            print(f"DEBUG: cdsXml length: {len(artifacts['cdsXml'])}")
-        if dynamic_parameters:
-            print(f"DEBUG: Found dynamic_parameters with {len(dynamic_parameters.get('LIST', []))} parameters")
-
-        collected = state.get("collected_fields", {})
-        print("DEBUG dynamic_parameters =", json.dumps(dynamic_parameters, indent=2))
-
-        response_data = {
-            "status": "success",
-            "reply": ai_reply,
-            "type": "rule_result" if state.get("cds_code") else "info",
-            "module": collected.get("module", "FI"),
-            "riskScore": collected.get("risk_score", 75),
-            "cdsCode": artifacts.get("cdsCode") or state.get("cds_code"),
-            "cdsBaseinfo": artifacts.get("cdsBaseinfo") or state.get("cds_baseinfo"),
-            "cdsXml": artifacts.get("cdsXml") or state.get("cds_xml"),
-            "dynamicParameters": dynamic_parameters,
-            "threshold": collected.get("amount_threshold", 50000),
-            "timeDiff": collected.get("days_difference", 7),
-        }
-
-        if state.get("session_ended") or state.get("cds_delivered"):
-            CHAT_STATES.pop(session_id, None)
-
-        return JsonResponse(response_data)
+        finally:
+            for name in list(sys.modules.keys()):
+                if name == 'agent' or name.startswith('agent.'):
+                    sys.modules.pop(name, None)
+            for name, mod in saved_modules.items():
+                sys.modules[name] = mod
+            if inserted_path:
+                try:
+                    sys.path.remove(agent_root)
+                except ValueError:
+                    pass
 
     except Exception as e:
         import traceback

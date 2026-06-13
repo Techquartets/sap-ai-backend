@@ -12,7 +12,8 @@ from .views import (
     complete_fraud_detection_flow,
     get_detected_anomalies,
     list_detected_anomalies,
-    case_detail
+    case_detail,
+    generate_case_pdf,
 )
 from .rule_views import (
     rules_list,
@@ -38,6 +39,7 @@ urlpatterns = [
     path("anomalies/detected/", get_detected_anomalies, name='get_detected_anomalies'),
     path("anomalies/list/", list_detected_anomalies, name='list_detected_anomalies'),
     path("cases/<str:case_id>/", case_detail, name='case_detail'),
+    path("generate-case-pdf/", generate_case_pdf, name='generate_case_pdf'),
     
     # Rule CRUD endpoints
     path("rules/", rules_list, name='rules_list'),

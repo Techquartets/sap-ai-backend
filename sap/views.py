@@ -8,7 +8,7 @@ from datetime import datetime
 load_dotenv()
 
 from django.conf import settings
-from django.http import JsonResponse, StreamingHttpResponse
+from django.http import JsonResponse, StreamingHttpResponse, HttpResponse
 from .services.sap_client import SAPClient
 from .services.realtime_monitor import get_monitor
 from django.views.decorators.csrf import csrf_exempt
@@ -1447,3 +1447,39 @@ def case_detail(request, case_id):
             "status": "error",
             "message": str(e)
         }, status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def generate_case_pdf(request):
+    """Render posted HTML to PDF via Playwright."""
+    try:
+        body = json.loads(request.body.decode("utf-8") if request.body else "{}")
+    except json.JSONDecodeError:
+        return JsonResponse({
+            "status": "error",
+            "message": "Invalid JSON body",
+        }, status=400)
+
+    html = body.get("html")
+    if not html or not isinstance(html, str):
+        return JsonResponse({
+            "status": "error",
+            "message": "html is required",
+        }, status=400)
+
+    try:
+        from .services.pdf_service import html_to_pdf
+        pdf_bytes = html_to_pdf(html)
+    except Exception as e:
+        import traceback
+        return JsonResponse({
+            "status": "error",
+            "message": str(e),
+            "trace": traceback.format_exc()[:500],
+        }, status=500)
+
+    filename = body.get("filename") or "case-report.pdf"
+    response = HttpResponse(pdf_bytes, content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response

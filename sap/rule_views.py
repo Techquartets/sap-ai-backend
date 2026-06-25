@@ -10,7 +10,8 @@ from django.db.models import Q
 from uuid import uuid4
 from datetime import datetime
 
-from .models import Rule, RuleSimulation
+from .models import Rule, RuleSimulation, RuleSchedule
+from .schedule_service import create_schedule_from_payload
 
 
 @csrf_exempt
@@ -189,6 +190,12 @@ def rule_detail(request, rule_id):
         return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
 
 
+def _parse_sim_date(value):
+    if not value:
+        return None
+    return datetime.strptime(str(value)[:10], '%Y-%m-%d').date()
+
+
 @csrf_exempt
 @require_http_methods(["POST"])
 def run_simulation(request, rule_id):
@@ -202,7 +209,8 @@ def run_simulation(request, rule_id):
     
     try:
         body = json.loads(request.body)
-        
+        dynamic_params = body.get('dynamic_params') or body.get('dynamicParams') or {}
+
         # Create simulation result
         sim_id = f"SIM-{uuid4().hex[:12].upper()}"
         simulation = RuleSimulation.objects.create(
@@ -214,8 +222,9 @@ def run_simulation(request, rule_id):
             false_positive_rate=body.get('falsePositiveRate', 0.0),
             performance=body.get('performance', '< 90ms'),
             anomalies_detected=body.get('anomaliesDetected', 0),
-            date_from=body.get('dateFrom'),
-            date_to=body.get('dateTo'),
+            date_from=_parse_sim_date(body.get('dateFrom') or body.get('fromDate')),
+            date_to=_parse_sim_date(body.get('dateTo') or body.get('toDate')),
+            dynamic_params=dynamic_params,
         )
         
         # Update rule status to SIMULATION if not already
@@ -679,6 +688,41 @@ def rule_statistics(request):
             }
         })
     
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def create_rule_schedule(request):
+    """
+    Create a one-time or recurring schedule for rule actions.
+    APScheduler processes due schedules every 60s when the Django server is running.
+    """
+    try:
+        body = json.loads(request.body)
+        schedule = create_schedule_from_payload(body)
+        return JsonResponse({
+            'status': 'success',
+            'message': 'Schedule created successfully',
+            'data': schedule.to_dict(),
+        }, status=201)
+    except json.JSONDecodeError:
+        return JsonResponse({'status': 'error', 'message': 'Invalid JSON'}, status=400)
+    except ValueError as e:
+        return JsonResponse({'status': 'error', 'message': str(e)}, status=400)
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def list_rule_schedules(request):
+    """List active rule schedules."""
+    try:
+        schedules = RuleSchedule.objects.filter(is_active=True).order_by('-created_at')
+        return JsonResponse({
+            'status': 'success',
+            'data': [s.to_dict() for s in schedules],
+        })
     except Exception as e:
         return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
 

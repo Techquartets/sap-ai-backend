@@ -22,6 +22,8 @@ from .rule_views import (
     deploy_rule,
     rule_statistics,
     generate_test_data,
+    create_rule_schedule,
+    list_rule_schedules,
 )
 
 urlpatterns = [
@@ -39,12 +41,14 @@ urlpatterns = [
     path("anomalies/list/", list_detected_anomalies, name='list_detected_anomalies'),
     path("cases/<str:case_id>/", case_detail, name='case_detail'),
     
-    # Rule CRUD endpoints
+    # Rule CRUD endpoints (static paths before <rule_id> catch-all)
     path("rules/", rules_list, name='rules_list'),
+    path("rules/statistics/", rule_statistics, name='rule_statistics'),
+    path("rules/schedules/", create_rule_schedule, name='create_rule_schedule'),
+    path("rules/schedules/list/", list_rule_schedules, name='list_rule_schedules'),
     path("rules/<str:rule_id>/", rule_detail, name='rule_detail'),
     path("rules/<str:rule_id>/simulate/", run_simulation, name='run_simulation'),
     path("rules/<str:rule_id>/activate/", activate_rule, name='activate_rule'),
     path("rules/<str:rule_id>/deploy/", deploy_rule, name='deploy_rule'),
-    path("rules/statistics/", rule_statistics, name='rule_statistics'),
     path("generate-test-data/", generate_test_data, name='generate_test_data'),
 ]

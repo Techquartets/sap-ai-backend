@@ -141,6 +141,11 @@ class RuleSimulation(models.Model):
     # Date range for simulation (if applicable)
     date_from = models.DateField(null=True, blank=True)
     date_to = models.DateField(null=True, blank=True)
+    dynamic_params = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='CDS parameter values used during live simulation',
+    )
     
     class Meta:
         ordering = ['-run_at']
@@ -160,7 +165,8 @@ class RuleSimulation(models.Model):
             'dateRange': {
                 'from': self.date_from.isoformat() if self.date_from else '',
                 'to': self.date_to.isoformat() if self.date_to else '',
-            }
+            },
+            'dynamicParams': self.dynamic_params,
         }
     
     def __str__(self):
@@ -209,6 +215,78 @@ class MonitoringSession(models.Model):
         status = "Running" if self.is_running else "Stopped"
         return f"Monitoring Session ({status}) - Started: {self.started_at}"
 
+
+class RuleSchedule(models.Model):
+    """Scheduled execution of rule actions (one-time or recurring)."""
+    SCHEDULE_TYPE_CHOICES = [
+        ('ONE_TIME', 'One-Time'),
+        ('RECURRING', 'Recurring'),
+    ]
+    FREQUENCY_CHOICES = [
+        ('DAILY', 'Daily'),
+        ('WEEKLY', 'Weekly'),
+        ('MONTHLY', 'Monthly'),
+    ]
+    DAY_OF_WEEK_CHOICES = [
+        ('MON', 'Monday'),
+        ('TUE', 'Tuesday'),
+        ('WED', 'Wednesday'),
+        ('THU', 'Thursday'),
+        ('FRI', 'Friday'),
+        ('SAT', 'Saturday'),
+        ('SUN', 'Sunday'),
+    ]
+
+    id = models.CharField(max_length=100, primary_key=True)
+    rule_ids = models.JSONField(default=list, help_text='List of rule IDs to execute')
+    schedule_type = models.CharField(max_length=20, choices=SCHEDULE_TYPE_CHOICES)
+    environment = models.CharField(max_length=50)
+    frequency = models.CharField(max_length=20, choices=FREQUENCY_CHOICES, blank=True, null=True)
+    day_of_week = models.CharField(max_length=3, choices=DAY_OF_WEEK_CHOICES, blank=True, null=True)
+    day_of_month = models.PositiveSmallIntegerField(blank=True, null=True)
+    from_date = models.DateField(blank=True, null=True)
+    to_date = models.DateField(blank=True, null=True)
+    end_date = models.DateField(blank=True, null=True)
+    cron_expression = models.CharField(max_length=100, blank=True, default='')
+    parameter_values = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='CDS parameter values per rule ID for scheduled runs',
+    )
+    is_active = models.BooleanField(default=True)
+    last_run_at = models.DateTimeField(blank=True, null=True)
+    next_run_at = models.DateTimeField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['is_active', 'next_run_at']),
+        ]
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'ruleIds': self.rule_ids,
+            'type': self.schedule_type,
+            'environment': self.environment,
+            'frequency': self.frequency,
+            'dayOfWeek': self.day_of_week,
+            'dayOfMonth': self.day_of_month,
+            'fromDate': self.from_date.isoformat() if self.from_date else None,
+            'toDate': self.to_date.isoformat() if self.to_date else None,
+            'endDate': self.end_date.isoformat() if self.end_date else None,
+            'cronExpression': self.cron_expression,
+            'parameterValues': self.parameter_values,
+            'isActive': self.is_active,
+            'lastRunAt': self.last_run_at.isoformat() if self.last_run_at else None,
+            'nextRunAt': self.next_run_at.isoformat() if self.next_run_at else None,
+            'createdAt': self.created_at.isoformat(),
+        }
+
+    def __str__(self):
+        return f"Schedule {self.id} ({self.schedule_type}) — {len(self.rule_ids)} rule(s)"
 
 class RuleExecution(models.Model):
     """Tracks when rules are executed on SAP data"""

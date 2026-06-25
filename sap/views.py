@@ -700,13 +700,13 @@ def complete_fraud_detection_flow(request):
 
 
 def parse_sap_date(date_str):
-    """Convert SAP /Date(XXXXXXXXXX)/ to Python datetime"""
+    """Convert SAP /Date(XXXXXXXXXX)/ to timezone-aware Python datetime (UTC)."""
     if not date_str:
         return None
     match = re.search(r'\d+', date_str)
     if match:
         timestamp = int(match.group()) / 1000
-        return datetime.fromtimestamp(timestamp)
+        return datetime.fromtimestamp(timestamp, tz=timezone.UTC)
     return None
 
 
@@ -862,10 +862,9 @@ def get_detected_anomalies(request):
     
         dyn_param = build_dynamic_sap_params(request.GET)
         ODATA_ENDPOINT = (
-            # "http://183.82.106.151:8077/sap/opu/odata/sap/"
             "/sap/opu/odata/sap/ZAI_DUPL_INV1_CDS/"
             f"ZAI_DUPL_INV1({dyn_param})"
-            "/Set?$format=json"
+            "/Set"
         )
         # Dynamic CDS endpoint
         # ODATA_ENDPOINT = (
@@ -1011,7 +1010,7 @@ def get_detected_anomalies(request):
 
                 detected_at = (
                     parse_sap_date(document_date)
-                    or datetime.now()
+                    or timezone.now()
                 )
 
                 # ------------------------------------------
@@ -1090,7 +1089,6 @@ def get_detected_anomalies(request):
                         anomaly.simulation = simulation
                         anomaly.detected_at = detected_at
                         anomaly.odata_source = record
-                        anomaly.updated_at = datetime.now()
 
                         anomaly.save()
 
@@ -1348,15 +1346,9 @@ def list_detected_anomalies(request):
         # Build query filter
         filters = {}
         if rule_id:
-            try:
-                filters['rule_id'] = int(rule_id)
-            except:
-                pass
+            filters['rule_id'] = rule_id
         if sim_id:
-            try:
-                filters['simulation_id'] = int(sim_id)
-            except:
-                pass
+            filters['simulation__sim_id'] = sim_id
         if risk_level and risk_level in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']:
             filters['risk_level'] = risk_level
         

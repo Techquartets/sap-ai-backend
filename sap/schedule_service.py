@@ -42,6 +42,22 @@ FREQUENCY_LABELS = {
     'MONTHLY': 'Monthly',
 }
 
+# Deploy UI uses QAS; live simulations use QA — treat as the same environment.
+ENVIRONMENT_ALIASES = {
+    'QA': ('QA', 'QAS'),
+    'QAS': ('QA', 'QAS'),
+}
+
+def _environment_lookup_values(environment):
+    """Return equivalent environment codes for DB lookups."""
+    if not environment:
+        return []
+    key = str(environment).upper().strip()
+    aliases = ENVIRONMENT_ALIASES.get(key)
+    if aliases:
+        return list(aliases)
+    return [key]
+
 def _parse_date(value):
     if not value:
         return None
@@ -66,8 +82,23 @@ def build_cron_expression(schedule_type, frequency=None, day_of_week=None, day_o
         return f'{minute} {hour} {day_of_month} * *'
     return f'{minute} {hour} * * *'
 
+def _parse_time(value):
+    if not value:
+        return None
+    if hasattr(value, 'hour'):
+        return value.replace(microsecond=0)
+    text = str(value).strip()
+    for fmt in ('%H:%M:%S', '%H:%M'):
+        try:
+            return datetime.strptime(text, fmt).time().replace(microsecond=0)
+        except ValueError:
+            continue
+    raise ValueError('executionTime must be HH:MM or HH:MM:SS')
+
 def _schedule_run_time(schedule):
-    """Clock time for all runs — taken from when the schedule was created."""
+    """Clock time for all runs — stored execution_time or creation time."""
+    if schedule.execution_time:
+        return schedule.execution_time.replace(microsecond=0)
     if schedule.created_at:
         return timezone.localtime(schedule.created_at).time().replace(microsecond=0)
     return timezone.localtime(timezone.now()).time().replace(microsecond=0)
@@ -82,18 +113,19 @@ def compute_next_run_at(schedule, after=None):
     run_time = _schedule_run_time(schedule)
 
     if schedule.schedule_type == 'ONE_TIME':
-        if schedule.from_date:
-            candidate = _at_run_time(schedule.from_date, run_time, tz)
-            if candidate > now:
-                return candidate
-            if schedule.to_date:
-                end = _at_run_time(
-                    schedule.to_date,
-                    time(23, 59, 59),
-                    tz,
-                )
-                if now <= end:
-                    return now
+        if not schedule.from_date:
+            return timezone.now()
+        candidate = _at_run_time(schedule.from_date, run_time, tz)
+        if candidate > now:
+            return candidate
+        if schedule.to_date:
+            end = _at_run_time(
+                schedule.to_date,
+                time(23, 59, 59),
+                tz,
+            )
+            if now <= end:
+                return now
         return None
 
     if schedule.end_date and now.date() > schedule.end_date:
@@ -173,7 +205,7 @@ def is_schedule_due(schedule, now=None):
     """Return True if the schedule should run now."""
     now = now or timezone.now()
 
-    if not schedule.is_active:
+    if not schedule.is_active or schedule.is_archived:
         return False
 
     if schedule.schedule_type == 'RECURRING' and schedule.end_date and now.date() > schedule.end_date:
@@ -184,7 +216,7 @@ def is_schedule_due(schedule, now=None):
 
     if schedule.schedule_type == 'ONE_TIME':
         if not schedule.from_date:
-            return False
+            return schedule.last_run_at is None
         run_time = _schedule_run_time(schedule)
         tz = timezone.get_current_timezone()
         start = _at_run_time(schedule.from_date, run_time, tz)
@@ -198,35 +230,145 @@ def is_schedule_due(schedule, now=None):
 def _get_cds_params_for_rule(rule, schedule=None):
     """
     Reuse CDS parameter values from the most recent live simulation for this rule.
-    Falls back to the latest simulation with stored params if no live run exists.
+    When a target environment is set, only that environment is used — no fallback
+    to other environments. Returns empty dict when none exist (user must enter values).
     """
     sims = RuleSimulation.objects.filter(rule=rule).order_by('-run_at')
 
-    candidates = []
     if schedule and schedule.environment:
-        candidates.append(
-            sims.filter(mode='live', environment=schedule.environment)
+        env_values = _environment_lookup_values(schedule.environment)
+        sim = (
+            sims.filter(mode='live', environment__in=env_values)
             .exclude(dynamic_params={})
             .first()
         )
-    candidates.append(sims.filter(mode='live').exclude(dynamic_params={}).first())
-    candidates.append(sims.exclude(dynamic_params={}).first())
-
-    for sim in candidates:
         if sim and sim.dynamic_params:
             return {
                 str(k): v for k, v in sim.dynamic_params.items()
                 if v not in (None, '')
             }
+        return {}
+
+    sim = sims.filter(mode='live').exclude(dynamic_params={}).first()
+    if sim and sim.dynamic_params:
+        return {
+            str(k): v for k, v in sim.dynamic_params.items()
+            if v not in (None, '')
+        }
 
     return {}
+
+def _get_cds_parameter_definitions(rule):
+    """Return CDS parameter metadata (VIEW + LIST) for a rule."""
+    defs = rule.dynamic_parameters
+    if isinstance(defs, dict) and defs.get('LIST'):
+        return defs
+
+    from sap.views import extract_dynamic_parameters_from_cds
+    extracted = extract_dynamic_parameters_from_cds(rule.cds_code)
+    return extracted or {'LIST': [], 'VIEW': None}
+
+def get_schedule_parameter_preview(rule_ids, environment):
+    """
+    Build editable CDS parameter preview per rule, pre-filled from the latest
+    live simulation for the target environment when available.
+    """
+    stub = type('_ScheduleStub', (), {'environment': environment})()
+    preview = {}
+
+    for rule_id in rule_ids:
+        try:
+            rule = Rule.objects.get(id=rule_id)
+        except Rule.DoesNotExist:
+            preview[str(rule_id)] = {
+                'ruleId': rule_id,
+                'ruleName': rule_id,
+                'viewName': None,
+                'parameters': [],
+                'hasLiveSimulationValues': False,
+                'error': 'Rule not found',
+            }
+            continue
+
+        defs = _get_cds_parameter_definitions(rule)
+        sim_values = _get_cds_params_for_rule(rule, stub)
+        parameters = []
+        for param in defs.get('LIST', []):
+            name = param.get('name')
+            if not name:
+                continue
+            parameters.append({
+                'name': name,
+                'type': param.get('type', ''),
+                'label': param.get('label', name),
+                'value': sim_values.get(name, ''),
+            })
+
+        preview[str(rule_id)] = {
+            'ruleId': rule.id,
+            'ruleName': rule.name,
+            'viewName': defs.get('VIEW'),
+            'parameters': parameters,
+            'hasLiveSimulationValues': bool(sim_values),
+        }
+
+    return preview
+
+def _normalize_parameter_values_payload(payload_params, rule_ids):
+    """Validate user-supplied CDS parameter values for schedule creation."""
+    if not isinstance(payload_params, dict):
+        raise ValueError('parameterValues must be an object')
+
+    resolved = {}
+    errors = []
+
+    for rule_id in rule_ids:
+        key = str(rule_id)
+        try:
+            rule = Rule.objects.get(id=rule_id)
+        except Rule.DoesNotExist:
+            errors.append(f'Rule not found: {rule_id}')
+            continue
+
+        param_defs = _get_cds_parameter_definitions(rule).get('LIST', [])
+        rule_params = payload_params.get(rule_id) or payload_params.get(key) or {}
+        if not isinstance(rule_params, dict):
+            raise ValueError(f'parameterValues for {rule_id} must be an object')
+
+        if not param_defs:
+            if rule_params:
+                resolved[key] = {
+                    str(k): v for k, v in rule_params.items()
+                    if v not in (None, '')
+                }
+            continue
+
+        missing = [
+            param.get('label') or param.get('name')
+            for param in param_defs
+            if not rule_params.get(param.get('name'))
+        ]
+        if missing:
+            errors.append(
+                f'{rule.name}: missing CDS parameters: {", ".join(missing)}'
+            )
+            continue
+
+        resolved[key] = {
+            param['name']: rule_params[param['name']]
+            for param in param_defs
+            if param.get('name')
+        }
+
+    if errors:
+        raise ValueError('; '.join(errors))
+
+    return resolved
 
 def _resolve_parameter_values(rule_ids, environment, payload_params=None):
     """Build per-rule CDS parameter map for a new schedule."""
     if payload_params is not None:
-        if isinstance(payload_params, dict):
-            return payload_params
-        raise ValueError('parameterValues must be an object')
+        return _normalize_parameter_values_payload(payload_params, rule_ids)
 
     stub = type('_ScheduleStub', (), {'environment': environment})()
     resolved = {}
@@ -237,6 +379,10 @@ def _resolve_parameter_values(rule_ids, environment, payload_params=None):
             rule = Rule.objects.get(id=rule_id)
         except Rule.DoesNotExist:
             missing.append(rule_id)
+            continue
+
+        param_defs = _get_cds_parameter_definitions(rule).get('LIST', [])
+        if not param_defs:
             continue
 
         params = _get_cds_params_for_rule(rule, stub)
@@ -304,18 +450,24 @@ def execute_scheduled_rules(schedule):
 
             anomalies = payload.get('anomalies') or []
 
-            case_ids = [a.get('caseId') for a in anomalies]
+            case_ids = list(dict.fromkeys(
+                a.get('caseId') for a in anomalies if a.get('caseId')
+            ))
             logger.info(
-                'Rule %s: %d anomaly(ies) — cases: %s',
+                'Rule %s: %d anomaly hit(s), %d unique case(s) — cases: %s',
                 rule_id,
                 len(anomalies),
+                len(case_ids),
                 case_ids,
             )
 
             RuleExecution.objects.create(
                 rule=rule,
+                schedule=schedule,
+                environment=schedule.environment,
                 total_transactions_scanned=payload.get('total_records', 0),
-                suspicious_transactions_count=len(anomalies),
+                suspicious_transactions_count=len(case_ids),
+                case_ids=case_ids,
                 status='SUCCESS',
                 error_message=f'Scheduled run in {schedule.environment}: {len(anomalies)} anomaly(ies)',
             )
@@ -323,13 +475,16 @@ def execute_scheduled_rules(schedule):
                 'ruleId': rule_id,
                 'status': 'SUCCESS',
                 'environment': schedule.environment,
-                'anomalyCount': len(anomalies),
+                'anomalyCount': len(case_ids),
+                'caseIds': case_ids,
                 'anomalies': anomalies,
             })
         except Exception as exc:
             logger.error('Rule %s failed: %s', rule_id, exc)
             RuleExecution.objects.create(
                 rule=rule,
+                schedule=schedule,
+                environment=schedule.environment,
                 status='FAILED',
                 error_message=str(exc),
             )
@@ -341,7 +496,7 @@ def process_due_schedules():
     """Process all due schedules. Called by the cron management command."""
     _configure_schedule_logger()
     now = timezone.now()
-    due_schedules = RuleSchedule.objects.filter(is_active=True)
+    due_schedules = RuleSchedule.objects.filter(is_active=True, is_archived=False)
     processed = []
 
     for schedule in due_schedules:
@@ -385,6 +540,36 @@ def process_due_schedules():
 
     return processed
 
+def _schedule_status_label(schedule):
+    if schedule.is_archived:
+        return 'Archived'
+    if not schedule.is_active:
+        return 'Completed' if schedule.schedule_type == 'ONE_TIME' else 'Inactive'
+    if schedule.next_run_at:
+        return 'Active'
+    return 'Pending'
+
+def _schedule_frequency_label(schedule):
+    if schedule.schedule_type == 'ONE_TIME':
+        return 'One-time'
+    return FREQUENCY_LABELS.get(schedule.frequency, schedule.frequency or '—')
+
+def schedule_to_enriched_dict(schedule):
+    rule_map = {
+        r.id: r.name
+        for r in Rule.objects.filter(id__in=schedule.rule_ids or [])
+    }
+    rule_names = [rule_map.get(rid, rid) for rid in (schedule.rule_ids or [])]
+    data = schedule.to_dict()
+    data.update({
+        'name': schedule.name,
+        'ruleNames': rule_names,
+        'rulesDisplay': ', '.join(rule_names) if rule_names else '—',
+        'status': _schedule_status_label(schedule),
+        'frequencyLabel': _schedule_frequency_label(schedule),
+    })
+    return data
+
 def create_schedule_from_payload(payload):
     """Validate and persist a new RuleSchedule from API payload."""
     rule_ids = payload.get('ruleIds') or []
@@ -396,6 +581,7 @@ def create_schedule_from_payload(payload):
     from_date = payload.get('fromDate')
     to_date = payload.get('toDate')
     end_date = payload.get('endDate')
+    execution_time = _parse_time(payload.get('executionTime'))
 
     if not rule_ids:
         raise ValueError('At least one rule is required')
@@ -421,13 +607,14 @@ def create_schedule_from_payload(payload):
     parameter_values = _resolve_parameter_values(rule_ids, environment, payload_params)
 
     schedule_id = f"SCH-{uuid4().hex[:12].upper()}"
-    creation_time = timezone.localtime(timezone.now()).time().replace(microsecond=0)
+    creation_time = execution_time or timezone.localtime(timezone.now()).time().replace(microsecond=0)
     cron_expression = build_cron_expression(
         schedule_type, frequency, day_of_week, day_of_month, run_time=creation_time,
     )
 
     schedule = RuleSchedule(
         id=schedule_id,
+        name=(payload.get('name') or '').strip(),
         rule_ids=rule_ids,
         schedule_type=schedule_type,
         environment=environment,
@@ -438,11 +625,112 @@ def create_schedule_from_payload(payload):
         to_date=_parse_date(to_date),
         end_date=_parse_date(end_date),
         cron_expression=cron_expression,
+        execution_time=creation_time,
         parameter_values=parameter_values,
         is_active=True,
     )
-    # Save first so created_at is set — all recurring runs use that clock time.
+    # Save first so created_at is set — recurring runs use execution_time when set.
     schedule.save()
     schedule.next_run_at = _initial_next_run_at(schedule)
     schedule.save(update_fields=['next_run_at'])
+    return schedule
+
+def update_schedule_from_payload(schedule, payload):
+    """Update an existing schedule (frequency, environment, execution time, archive)."""
+    if payload.get('archive'):
+        if schedule.is_archived:
+            raise ValueError('Schedule is already archived')
+        schedule.is_archived = True
+        schedule.is_active = False
+        schedule.next_run_at = None
+        schedule.archived_at = timezone.now()
+        schedule.save()
+        return schedule
+
+    if 'isActive' in payload:
+        if schedule.is_archived:
+            raise ValueError('Cannot change status of an archived schedule')
+        want_active = bool(payload.get('isActive'))
+        if want_active and not schedule.is_active:
+            schedule.is_active = True
+            schedule.next_run_at = _initial_next_run_at(schedule)
+            schedule.save()
+            return schedule
+        if not want_active and schedule.is_active:
+            schedule.is_active = False
+            schedule.next_run_at = None
+            schedule.save()
+            return schedule
+
+    schedule_type = payload.get('type', schedule.schedule_type)
+    frequency = payload.get('frequency', schedule.frequency)
+    day_of_week = payload.get('dayOfWeek', schedule.day_of_week)
+    day_of_month = payload.get('dayOfMonth', schedule.day_of_month)
+    from_date = payload.get('fromDate', schedule.from_date)
+    to_date = payload.get('toDate', schedule.to_date)
+    execution_time_raw = payload.get('executionTime')
+
+    if 'endDate' in payload:
+        end_date = _parse_date(payload.get('endDate')) if payload.get('endDate') else None
+    else:
+        end_date = schedule.end_date
+
+    if 'environment' in payload:
+        environment = (payload.get('environment') or '').strip()
+        if not environment:
+            raise ValueError('Target environment is required')
+        schedule.environment = environment
+
+    if 'parameterValues' in payload or 'parameter_values' in payload:
+        payload_params = payload.get('parameterValues', payload.get('parameter_values'))
+        schedule.parameter_values = _normalize_parameter_values_payload(
+            payload_params, schedule.rule_ids or []
+        )
+
+    if schedule_type == 'RECURRING':
+        if frequency not in ('DAILY', 'WEEKLY', 'MONTHLY'):
+            raise ValueError('Frequency must be Daily, Weekly, or Monthly')
+        if frequency == 'WEEKLY' and not day_of_week:
+            raise ValueError('Day of week is required for weekly schedules')
+        if frequency == 'MONTHLY':
+            if day_of_month is None:
+                raise ValueError('Day of month is required for monthly schedules')
+            if not (1 <= int(day_of_month) <= 31):
+                raise ValueError('Day of month must be between 1 and 31')
+    else:
+        frequency = None
+        day_of_week = None
+        day_of_month = None
+
+    if execution_time_raw is not None:
+        schedule.execution_time = _parse_time(execution_time_raw)
+
+    schedule.schedule_type = schedule_type
+    schedule.frequency = frequency
+    schedule.day_of_week = day_of_week if frequency == 'WEEKLY' else None
+    schedule.day_of_month = (
+        int(day_of_month) if frequency == 'MONTHLY' and day_of_month is not None else None
+    )
+    schedule.from_date = _parse_date(from_date)
+    schedule.to_date = _parse_date(to_date)
+    schedule.end_date = _parse_date(end_date)
+
+    run_time = _schedule_run_time(schedule)
+    schedule.cron_expression = build_cron_expression(
+        schedule.schedule_type,
+        schedule.frequency,
+        schedule.day_of_week,
+        schedule.day_of_month,
+        run_time=run_time,
+    )
+
+    if schedule.is_active and not schedule.is_archived:
+        schedule.next_run_at = _initial_next_run_at(schedule)
+    elif schedule.end_date and schedule.next_run_at:
+        next_run = compute_next_run_at(schedule)
+        if next_run is None:
+            schedule.is_active = False
+            schedule.next_run_at = None
+
+    schedule.save()
     return schedule

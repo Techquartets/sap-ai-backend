@@ -10,8 +10,31 @@ from django.db.models import Q
 from uuid import uuid4
 from datetime import datetime
 
-from .models import Rule, RuleSimulation, RuleSchedule
-from .schedule_service import create_schedule_from_payload
+from .models import Rule, RuleSimulation, RuleSchedule, RuleExecution, SecurityUser
+from .schedule_service import (
+    create_schedule_from_payload,
+    update_schedule_from_payload,
+    schedule_to_enriched_dict,
+    get_schedule_parameter_preview,
+)
+
+SCHEDULE_CREATE_ROLES = {'Admin', 'Analyst'}
+
+
+def _request_user_role(request):
+    if not getattr(request, 'user', None) or not request.user.is_authenticated:
+        return None
+    try:
+        return SecurityUser.objects.get(user=request.user).role
+    except SecurityUser.DoesNotExist:
+        return None
+
+
+def _user_can_create_schedule(request):
+    role = _request_user_role(request)
+    if role is None:
+        return True
+    return role in SCHEDULE_CREATE_ROLES
 
 
 @csrf_exempt
@@ -719,12 +742,17 @@ def create_rule_schedule(request):
     APScheduler processes due schedules every 60s when the Django server is running.
     """
     try:
+        if not _user_can_create_schedule(request):
+            return JsonResponse({
+                'status': 'error',
+                'message': 'Your role is not permitted to create schedules',
+            }, status=403)
         body = json.loads(request.body)
         schedule = create_schedule_from_payload(body)
         return JsonResponse({
             'status': 'success',
             'message': 'Schedule created successfully',
-            'data': schedule.to_dict(),
+            'data': schedule_to_enriched_dict(schedule),
         }, status=201)
     except json.JSONDecodeError:
         return JsonResponse({'status': 'error', 'message': 'Invalid JSON'}, status=400)
@@ -735,14 +763,187 @@ def create_rule_schedule(request):
 
 @csrf_exempt
 @require_http_methods(["GET"])
-def list_rule_schedules(request):
-    """List active rule schedules."""
+def schedule_parameter_preview(request):
+    """Return CDS view parameters pre-filled from live simulation for schedule creation."""
     try:
-        schedules = RuleSchedule.objects.filter(is_active=True).order_by('-created_at')
+        if not _user_can_create_schedule(request):
+            return JsonResponse({
+                'status': 'error',
+                'message': 'Your role is not permitted to create schedules',
+            }, status=403)
+
+        rule_ids_raw = (request.GET.get('ruleIds') or request.GET.get('rule_ids') or '').strip()
+        environment = (request.GET.get('environment') or '').strip()
+        rule_ids = [rid.strip() for rid in rule_ids_raw.split(',') if rid.strip()]
+
+        if not rule_ids:
+            return JsonResponse({'status': 'error', 'message': 'At least one rule is required'}, status=400)
+        if not environment:
+            return JsonResponse({'status': 'error', 'message': 'Target environment is required'}, status=400)
+
+        preview = get_schedule_parameter_preview(rule_ids, environment)
         return JsonResponse({
             'status': 'success',
-            'data': [s.to_dict() for s in schedules],
+            'data': preview,
         })
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def list_rule_schedules(request):
+    """List rule schedules with optional filters."""
+    try:
+        qs = RuleSchedule.objects.all().order_by('-created_at')
+
+        active_only = request.GET.get('active', 'true').lower() != 'false'
+        archived_only = request.GET.get('archived', '').lower() == 'true'
+        if archived_only:
+            qs = qs.filter(is_archived=True)
+        elif active_only:
+            qs = qs.filter(is_active=True, is_archived=False)
+        else:
+            qs = qs.filter(is_archived=False).exclude(
+                schedule_type='ONE_TIME',
+                is_active=False,
+            )
+
+        environment = (request.GET.get('environment') or '').strip()
+        if environment:
+            qs = qs.filter(environment__iexact=environment)
+
+        schedule_type = (request.GET.get('type') or '').strip()
+        if schedule_type:
+            qs = qs.filter(schedule_type=schedule_type)
+
+        frequency = (request.GET.get('frequency') or '').strip()
+        if frequency:
+            if frequency == 'ONE_TIME':
+                qs = qs.filter(schedule_type='ONE_TIME')
+            else:
+                qs = qs.filter(frequency=frequency)
+
+        search = (request.GET.get('search') or '').strip()
+        if search:
+            rule_ids = list(
+                Rule.objects.filter(
+                    Q(name__icontains=search) | Q(id__icontains=search)
+                ).values_list('id', flat=True)
+            )
+            search_q = (
+                Q(id__icontains=search)
+                | Q(name__icontains=search)
+                | Q(environment__icontains=search)
+            )
+            for rid in rule_ids:
+                search_q |= Q(rule_ids__icontains=rid)
+            qs = qs.filter(search_q)
+
+        return JsonResponse({
+            'status': 'success',
+            'data': [schedule_to_enriched_dict(s) for s in qs],
+        })
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
+
+
+@csrf_exempt
+@require_http_methods(["PATCH", "PUT"])
+def update_rule_schedule(request, schedule_id):
+    """Update schedule frequency / execution time (admin use)."""
+    try:
+        schedule = RuleSchedule.objects.get(id=schedule_id)
+        body = json.loads(request.body)
+        updated = update_schedule_from_payload(schedule, body)
+        if body.get('archive'):
+            message = 'Schedule archived successfully'
+        elif 'isActive' in body and body.get('isActive') is False:
+            message = 'Schedule deactivated successfully'
+        elif 'isActive' in body and body.get('isActive') is True:
+            message = 'Schedule activated successfully'
+        else:
+            message = 'Schedule updated successfully'
+        return JsonResponse({
+            'status': 'success',
+            'message': message,
+            'data': schedule_to_enriched_dict(updated),
+        })
+    except RuleSchedule.DoesNotExist:
+        return JsonResponse({'status': 'error', 'message': 'Schedule not found'}, status=404)
+    except json.JSONDecodeError:
+        return JsonResponse({'status': 'error', 'message': 'Invalid JSON'}, status=400)
+    except ValueError as e:
+        return JsonResponse({'status': 'error', 'message': str(e)}, status=400)
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
+
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def list_schedule_executions(request):
+    """List scheduled rule execution history."""
+    try:
+        qs = RuleExecution.objects.select_related('rule', 'schedule').filter(
+            schedule__isnull=False
+        )
+
+        environment = (request.GET.get('environment') or '').strip()
+        if environment:
+            qs = qs.filter(environment__iexact=environment)
+
+        status = (request.GET.get('status') or '').strip()
+        if status:
+            qs = qs.filter(status=status.upper())
+
+        schedule_id = (request.GET.get('scheduleId') or '').strip()
+        if schedule_id:
+            qs = qs.filter(schedule_id=schedule_id)
+
+        rule_id = (request.GET.get('ruleId') or '').strip()
+        if rule_id:
+            qs = qs.filter(rule_id=rule_id)
+
+        search = (request.GET.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(rule__name__icontains=search)
+                | Q(rule__id__icontains=search)
+                | Q(schedule__id__icontains=search)
+                | Q(schedule__name__icontains=search)
+                | Q(case_ids__icontains=search)
+            )
+
+        from_date = (request.GET.get('fromDate') or '').strip()
+        to_date = (request.GET.get('toDate') or '').strip()
+        if from_date:
+            qs = qs.filter(executed_at__date__gte=from_date[:10])
+        if to_date:
+            qs = qs.filter(executed_at__date__lte=to_date[:10])
+
+        limit = min(int(request.GET.get('limit', 100)), 500)
+        qs = qs.order_by('-executed_at')[:limit]
+
+        return JsonResponse({
+            'status': 'success',
+            'data': [execution.to_dict() for execution in qs],
+        })
+    except Exception as e:
+        return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
+
+
+@csrf_exempt
+@require_http_methods(["DELETE"])
+def delete_schedule_execution(request, execution_id):
+    """Delete a single scheduled rule execution history record."""
+    try:
+        execution = RuleExecution.objects.get(id=execution_id, schedule__isnull=False)
+        execution.delete()
+        return JsonResponse({
+            'status': 'success',
+            'message': 'Execution record deleted',
+        })
+    except RuleExecution.DoesNotExist:
+        return JsonResponse({'status': 'error', 'message': 'Execution not found'}, status=404)
     except Exception as e:
         return JsonResponse({'status': 'error', 'message': str(e)}, status=500)
 

@@ -1337,6 +1337,7 @@ def list_detected_anomalies(request):
         rule_id = request.GET.get('rule_id', '').strip() or None
         sim_id = request.GET.get('sim_id', '').strip() or None
         risk_level = request.GET.get('risk_level', '').strip() or None
+        case_ids_param = request.GET.get('case_ids', '').strip()
         
         try:
             limit = int(request.GET.get('limit', 100))
@@ -1358,9 +1359,14 @@ def list_detected_anomalies(request):
             filters['simulation__sim_id'] = sim_id
         if risk_level and risk_level in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']:
             filters['risk_level'] = risk_level
+
+        case_id_list = [c.strip() for c in case_ids_param.split(',') if c.strip()] if case_ids_param else []
         
         # Query database
-        query = DetectedAnomaly.objects.filter(**filters).order_by('-detected_at')
+        query = DetectedAnomaly.objects.filter(**filters)
+        if case_id_list:
+            query = query.filter(case_id__in=case_id_list)
+        query = query.order_by('-detected_at')
         total_count = query.count()
         
         # Apply pagination
@@ -1489,6 +1495,22 @@ def _get_client_ip(request):
     if forwarded:
         return forwarded.split(",")[0].strip()
     return request.META.get("REMOTE_ADDR", "0.0.0.0")
+
+def _request_user_role(request):
+    if not getattr(request, 'user', None) or not request.user.is_authenticated:
+        return None
+    try:
+        return SecurityUser.objects.get(user=request.user).role
+    except SecurityUser.DoesNotExist:
+        return None
+
+def _admin_required_response(request):
+    if _request_user_role(request) != 'Admin':
+        return JsonResponse({
+            "status": "error",
+            "message": "Only administrators can perform this action",
+        }, status=403)
+    return None
 
 def _is_email_blocked(email):
     if not email:
@@ -1697,6 +1719,10 @@ def get_security_users(request):
 def create_security_user(request):
 
     try:
+        denied = _admin_required_response(request)
+        if denied:
+            return denied
+
         body = json.loads(request.body)
 
         email = body.get("email")
@@ -1756,6 +1782,10 @@ def create_security_user(request):
 def update_security_user(request, user_id):
 
     try:
+        denied = _admin_required_response(request)
+        if denied:
+            return denied
+
         security_user = SecurityUser.objects.get(
             id=user_id
         )
@@ -1805,6 +1835,10 @@ def update_security_user(request, user_id):
 def delete_security_user(request, user_id):
 
     try:
+        denied = _admin_required_response(request)
+        if denied:
+            return denied
+
         security_user = SecurityUser.objects.get(
             id=user_id
         )
@@ -1837,6 +1871,10 @@ def toggle_user_lock(request, user_id):
             {"error": "PATCH required"},
             status=405
         )
+
+    denied = _admin_required_response(request)
+    if denied:
+        return denied
 
     try:
         security_user = SecurityUser.objects.get(id=user_id)
@@ -1919,6 +1957,10 @@ def create_failed_login(request):
 def toggle_failed_login_block(request, login_id):
 
     try:
+        denied = _admin_required_response(request)
+        if denied:
+            return denied
+
         failed_login = FailedLoginAttempt.objects.get(
             id=login_id
         )

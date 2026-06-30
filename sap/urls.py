@@ -35,6 +35,10 @@ from .rule_views import (
     generate_test_data,
     create_rule_schedule,
     list_rule_schedules,
+    schedule_parameter_preview,
+    update_rule_schedule,
+    list_schedule_executions,
+    delete_schedule_execution,
 )
 
 urlpatterns = [
@@ -56,7 +60,11 @@ urlpatterns = [
     path("rules/", rules_list, name='rules_list'),
     path("rules/statistics/", rule_statistics, name='rule_statistics'),
     path("rules/schedules/", create_rule_schedule, name='create_rule_schedule'),
+    path("rules/schedules/parameter-preview/", schedule_parameter_preview, name='schedule_parameter_preview'),
     path("rules/schedules/list/", list_rule_schedules, name='list_rule_schedules'),
+    path("rules/schedules/executions/", list_schedule_executions, name='list_schedule_executions'),
+    path("rules/schedules/executions/<int:execution_id>/", delete_schedule_execution, name='delete_schedule_execution'),
+    path("rules/schedules/<str:schedule_id>/", update_rule_schedule, name='update_rule_schedule'),
     path("rules/<str:rule_id>/", rule_detail, name='rule_detail'),
     path("rules/<str:rule_id>/simulate/", run_simulation, name='run_simulation'),
     path("rules/<str:rule_id>/activate/", activate_rule, name='activate_rule'),

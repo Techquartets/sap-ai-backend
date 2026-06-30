@@ -253,12 +253,20 @@ class RuleSchedule(models.Model):
     to_date = models.DateField(blank=True, null=True)
     end_date = models.DateField(blank=True, null=True)
     cron_expression = models.CharField(max_length=100, blank=True, default='')
+    name = models.CharField(max_length=255, blank=True, default='')
+    execution_time = models.TimeField(
+        blank=True,
+        null=True,
+        help_text='Clock time for scheduled runs (local timezone)',
+    )
     parameter_values = models.JSONField(
         default=dict,
         blank=True,
         help_text='CDS parameter values per rule ID for scheduled runs',
     )
     is_active = models.BooleanField(default=True)
+    is_archived = models.BooleanField(default=False)
+    archived_at = models.DateTimeField(blank=True, null=True)
     last_run_at = models.DateTimeField(blank=True, null=True)
     next_run_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -273,6 +281,7 @@ class RuleSchedule(models.Model):
     def to_dict(self):
         return {
             'id': self.id,
+            'name': self.name,
             'ruleIds': self.rule_ids,
             'type': self.schedule_type,
             'environment': self.environment,
@@ -283,8 +292,11 @@ class RuleSchedule(models.Model):
             'toDate': self.to_date.isoformat() if self.to_date else None,
             'endDate': self.end_date.isoformat() if self.end_date else None,
             'cronExpression': self.cron_expression,
+            'executionTime': self.execution_time.strftime('%H:%M') if self.execution_time else None,
             'parameterValues': self.parameter_values,
             'isActive': self.is_active,
+            'isArchived': self.is_archived,
+            'archivedAt': self.archived_at.isoformat() if self.archived_at else None,
             'lastRunAt': self.last_run_at.isoformat() if self.last_run_at else None,
             'nextRunAt': self.next_run_at.isoformat() if self.next_run_at else None,
             'createdAt': self.created_at.isoformat(),
@@ -306,17 +318,42 @@ class RuleExecution(models.Model):
         on_delete=models.CASCADE,
         related_name='executions'
     )
+    schedule = models.ForeignKey(
+        'RuleSchedule',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='executions',
+    )
+    environment = models.CharField(max_length=50, blank=True, default='')
     executed_at = models.DateTimeField(auto_now_add=True)
     total_transactions_scanned = models.IntegerField(default=0)
     suspicious_transactions_count = models.IntegerField(default=0)
+    case_ids = models.JSONField(default=list, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='SUCCESS')
     error_message = models.TextField(blank=True, null=True)
 
     class Meta:
         ordering = ['-executed_at']
 
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'scheduleId': self.schedule_id,
+            'scheduleName': self.schedule.name if self.schedule else None,
+            'ruleId': self.rule_id,
+            'ruleName': self.rule.name if self.rule else None,
+            'environment': self.environment,
+            'executedAt': self.executed_at.isoformat(),
+            'transactionsScanned': self.total_transactions_scanned,
+            'anomaliesDetected': self.suspicious_transactions_count,
+            'caseIds': self.case_ids or [],
+            'status': self.status,
+            'errorMessage': self.error_message,
+        }
+
     def __str__(self):
-        return f"Execution of {self.rule.rule_name} - {self.executed_at}"
+        return f"Execution of {self.rule.name} - {self.executed_at}"
 
 
 class Alert(models.Model):

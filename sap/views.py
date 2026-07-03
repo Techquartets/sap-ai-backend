@@ -34,27 +34,90 @@ def get_field(record, possible_fields, default=None):
 
     return default
 
-def extract_code_block(text, language):
+def extract_code_blocks(text, language=None):
     """
-    Extract code block from markdown by language identifier.
-    More robust version that handles various formats.
-    E.g., extract_code_block(text, 'json') -> returns content between ```json and ```
-    Returns None if not found.
+    Extract all code blocks from markdown text.
+    Returns a list of dicts with label, language, and content.
     """
     if not text:
+        return []
+
+    pattern = re.compile(
+        r"(?:^|\n)\s*(?P<label>`(?P<label_value>[^`\n]+)`\s*)?\s*```(?P<language>[\w-]+)?[ \t]*\n(?P<content>.*?)\n```",
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    blocks = []
+    for match in pattern.finditer(text):
+        lang = (match.group("language") or "").strip().lower()
+        if language and lang != language.lower():
+            continue
+        blocks.append({
+            "label": (match.group("label_value") or "").strip(),
+            "language": lang,
+            "content": (match.group("content") or "").strip(),
+        })
+
+    return blocks
+
+
+def extract_code_block(text, language):
+    """
+    Extract the first code block from markdown by language identifier.
+    Returns None if not found.
+    """
+    blocks = extract_code_blocks(text, language=language)
+    return blocks[0]["content"] if blocks else None
+
+
+def _extract_view_name(cds_code):
+    if not cds_code:
         return None
-    
-    # More robust pattern that captures everything between ```language and the next ```
-    pattern = rf"```{language}[\s\S]*?```"
-    match = re.search(pattern, text, re.IGNORECASE)
-    if match:
-        content = match.group(0)
-        # Remove the opening ```language
-        content = re.sub(rf"```{language}", "", content, flags=re.IGNORECASE)
-        # Remove the closing ```
-        content = re.sub(r"```$", "", content)
-        return content.strip()
-    return None
+
+    match = re.search(r"define\s+view(?:\s+entity)?\s+(\w+)", cds_code, re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def persist_generated_cds_artifacts(cds_code, artifacts, base_dir=None):
+    """
+    Persist generated CDS artifacts into Backend/generated_cds/<view_name>/.
+    Files include the CDS source plus companion files such as baseinfo, DDLS XML,
+    service definition XML, and service binding XML when present.
+    """
+    view_name = _extract_view_name(cds_code)
+    if not view_name:
+        return None
+
+    target_dir = os.path.join(
+        base_dir or os.path.join(settings.BASE_DIR, "generated_cds"),
+        view_name,
+    )
+    os.makedirs(target_dir, exist_ok=True)
+
+    lower_name = view_name.lower()
+    files_to_write = []
+
+    if cds_code:
+        files_to_write.append((f"{lower_name}.ddls.asddls", cds_code))
+
+    if artifacts.get("cdsBaseinfo"):
+        files_to_write.append((f"{lower_name}.baseinfo", artifacts["cdsBaseinfo"]))
+
+    if artifacts.get("cdsXml"):
+        files_to_write.append((f"{lower_name}.ddls.xml", artifacts["cdsXml"]))
+
+    if artifacts.get("cdsSrvd"):
+        files_to_write.append((f"{lower_name}.srvd.xml", artifacts["cdsSrvd"]))
+
+    if artifacts.get("cdsSrvb"):
+        files_to_write.append((f"{lower_name}.srvb.srvb", artifacts["cdsSrvb"]))
+
+    for filename, content in files_to_write:
+        file_path = os.path.join(target_dir, filename)
+        with open(file_path, "w", encoding="utf-8") as handle:
+            handle.write(content.rstrip() + "\n")
+
+    return target_dir
 
 
 def parse_ai_response_artifacts(ai_reply):
@@ -63,13 +126,48 @@ def parse_ai_response_artifacts(ai_reply):
     - cdsCode: ABAP CDS view code (between ```abap)
     - cdsBaseinfo: JSON baseinfo (between ```json)
     - cdsXml: XML definition (between ```xml)
-    
+    - cdsSrvd: Service definition XML (between ```xml with srvd label)
+    - cdsSrvb: Service binding XML (between ```xml with srvb label)
+
     Returns dict with extracted artifacts.
     """
+    blocks = extract_code_blocks(ai_reply)
+    abap_blocks = [block for block in blocks if block["language"] == "abap"]
+    json_blocks = [block for block in blocks if block["language"] == "json"]
+    xml_blocks = [block for block in blocks if block["language"] == "xml"]
+
+    cds_baseinfo = None
+    for block in json_blocks:
+        label = (block["label"] or "").lower()
+        if "baseinfo" in label:
+            cds_baseinfo = block["content"]
+            break
+
+    if cds_baseinfo is None and json_blocks:
+        cds_baseinfo = json_blocks[0]["content"]
+
+    cds_xml = None
+    cds_srvd = None
+    cds_srvb = None
+
+    for block in xml_blocks:
+        label = (block["label"] or "").lower()
+        if "srvd" in label:
+            cds_srvd = block["content"]
+        elif "srvb" in label:
+            cds_srvb = block["content"]
+        elif cds_xml is None:
+            cds_xml = block["content"]
+
+    if cds_xml is None and xml_blocks:
+        cds_xml = xml_blocks[0]["content"]
+
     artifacts = {
-        "cdsCode": extract_code_block(ai_reply, "abap"),
-        "cdsBaseinfo": extract_code_block(ai_reply, "json"),
-        "cdsXml": extract_code_block(ai_reply, "xml"),
+        "cdsCode": abap_blocks[0]["content"] if abap_blocks else None,
+        "cdsBaseinfo": cds_baseinfo,
+        "cdsXml": cds_xml,
+        "cdsSrvd": cds_srvd,
+        "cdsSrvb": cds_srvb,
     }
     print("DEBUG: Extracted artifacts:", artifacts)  # Debug log
     return artifacts
@@ -444,16 +542,24 @@ def rule_agent_api(request):
                 last_msg = state["messages"][-1]
                 ai_reply = getattr(last_msg, "content", "")
 
-            # Parse artifacts from AI response (cdsCode, cdsBaseinfo, cdsXml, dynamicParameters)
+            # Parse artifacts from AI response (cdsCode, cdsBaseinfo, cdsXml, cdsSrvd, cdsSrvb, dynamicParameters)
             artifacts = parse_ai_response_artifacts(ai_reply)
             dynamic_parameters = extract_dynamic_parameters_from_cds(artifacts.get("cdsCode"))
+            generated_artifact_dir = persist_generated_cds_artifacts(
+                artifacts.get("cdsCode") or state.get("cds_code"),
+                artifacts,
+            )
 
             # Debug logging
-            print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}")
+            print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}, cdsSrvd: {bool(artifacts.get('cdsSrvd'))}, cdsSrvb: {bool(artifacts.get('cdsSrvb'))}")
             if artifacts.get('cdsBaseinfo'):
                 print(f"DEBUG: cdsBaseinfo length: {len(artifacts['cdsBaseinfo'])}")
             if artifacts.get('cdsXml'):
                 print(f"DEBUG: cdsXml length: {len(artifacts['cdsXml'])}")
+            if artifacts.get('cdsSrvd'):
+                print(f"DEBUG: cdsSrvd length: {len(artifacts['cdsSrvd'])}")
+            if artifacts.get('cdsSrvb'):
+                print(f"DEBUG: cdsSrvb length: {len(artifacts['cdsSrvb'])}")
             if dynamic_parameters:
                 print(f"DEBUG: Found dynamic_parameters with {len(dynamic_parameters.get('LIST', []))} parameters")
 
@@ -469,6 +575,9 @@ def rule_agent_api(request):
                 "cdsCode": artifacts.get("cdsCode") or state.get("cds_code"),
                 "cdsBaseinfo": artifacts.get("cdsBaseinfo") or state.get("cds_baseinfo"),
                 "cdsXml": artifacts.get("cdsXml") or state.get("cds_xml"),
+                "cdsSrvd": artifacts.get("cdsSrvd"),
+                "cdsSrvb": artifacts.get("cdsSrvb"),
+                "generatedArtifactDir": generated_artifact_dir,
                 "dynamicParameters": dynamic_parameters,
                 "threshold": collected.get("amount_threshold", 50000),
                 "timeDiff": collected.get("days_difference", 7),

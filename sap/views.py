@@ -106,10 +106,17 @@ def persist_generated_cds_artifacts(cds_code, artifacts, base_dir=None):
     if artifacts.get("cdsXml"):
         files_to_write.append((f"{lower_name}.ddls.xml", artifacts["cdsXml"]))
 
+    if artifacts.get("cdsG4ba"):
+        files_to_write.append((f"{lower_name}.g4ba.xml", artifacts["cdsG4ba"]))
+
+    if artifacts.get("cdsSrvdSrvdsrv"):
+        files_to_write.append((f"{lower_name}.srvd.srvdsrv", artifacts["cdsSrvdSrvdsrv"]))
+
     if artifacts.get("cdsSrvd"):
         files_to_write.append((f"{lower_name}.srvd.xml", artifacts["cdsSrvd"]))
 
     if artifacts.get("cdsSrvb"):
+        files_to_write.append((f"{lower_name}.srvb.xml", artifacts["cdsSrvb"]))
         files_to_write.append((f"{lower_name}.srvb.srvb", artifacts["cdsSrvb"]))
 
     for filename, content in files_to_write:
@@ -126,8 +133,10 @@ def parse_ai_response_artifacts(ai_reply):
     - cdsCode: ABAP CDS view code (between ```abap)
     - cdsBaseinfo: JSON baseinfo (between ```json)
     - cdsXml: XML definition (between ```xml)
-    - cdsSrvd: Service definition XML (between ```xml with srvd label)
-    - cdsSrvb: Service binding XML (between ```xml with srvb label)
+    - cdsG4ba: G4BA XML artifact (between ```xml with g4ba label)
+    - cdsSrvd: Service definition XML (between ```xml with srvd.xml label)
+    - cdsSrvdSrvdsrv: Service definition .srvdsrv artifact (between ```xml with srvd.srvdsrv label)
+    - cdsSrvb: Service binding XML (between ```xml with srvb.xml/srvb.srvb label)
 
     Returns dict with extracted artifacts.
     """
@@ -147,14 +156,20 @@ def parse_ai_response_artifacts(ai_reply):
         cds_baseinfo = json_blocks[0]["content"]
 
     cds_xml = None
+    cds_g4ba = None
     cds_srvd = None
+    cds_srvd_srvdsrv = None
     cds_srvb = None
 
     for block in xml_blocks:
         label = (block["label"] or "").lower()
-        if "srvd" in label:
+        if "g4ba" in label:
+            cds_g4ba = block["content"]
+        elif "srvd.srvdsrv" in label or "srvdsrv" in label:
+            cds_srvd_srvdsrv = block["content"]
+        elif "srvd.xml" in label:
             cds_srvd = block["content"]
-        elif "srvb" in label:
+        elif "srvb.xml" in label or "srvb.srvb" in label:
             cds_srvb = block["content"]
         elif cds_xml is None:
             cds_xml = block["content"]
@@ -166,7 +181,9 @@ def parse_ai_response_artifacts(ai_reply):
         "cdsCode": abap_blocks[0]["content"] if abap_blocks else None,
         "cdsBaseinfo": cds_baseinfo,
         "cdsXml": cds_xml,
+        "cdsG4ba": cds_g4ba,
         "cdsSrvd": cds_srvd,
+        "cdsSrvdSrvdsrv": cds_srvd_srvdsrv,
         "cdsSrvb": cds_srvb,
     }
     print("DEBUG: Extracted artifacts:", artifacts)  # Debug log
@@ -551,13 +568,17 @@ def rule_agent_api(request):
             )
 
             # Debug logging
-            print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}, cdsSrvd: {bool(artifacts.get('cdsSrvd'))}, cdsSrvb: {bool(artifacts.get('cdsSrvb'))}")
+            print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}, cdsG4ba: {bool(artifacts.get('cdsG4ba'))}, cdsSrvd: {bool(artifacts.get('cdsSrvd'))}, cdsSrvdSrvdsrv: {bool(artifacts.get('cdsSrvdSrvdsrv'))}, cdsSrvb: {bool(artifacts.get('cdsSrvb'))}")
             if artifacts.get('cdsBaseinfo'):
                 print(f"DEBUG: cdsBaseinfo length: {len(artifacts['cdsBaseinfo'])}")
             if artifacts.get('cdsXml'):
                 print(f"DEBUG: cdsXml length: {len(artifacts['cdsXml'])}")
+            if artifacts.get('cdsG4ba'):
+                print(f"DEBUG: cdsG4ba length: {len(artifacts['cdsG4ba'])}")
             if artifacts.get('cdsSrvd'):
                 print(f"DEBUG: cdsSrvd length: {len(artifacts['cdsSrvd'])}")
+            if artifacts.get('cdsSrvdSrvdsrv'):
+                print(f"DEBUG: cdsSrvdSrvdsrv length: {len(artifacts['cdsSrvdSrvdsrv'])}")
             if artifacts.get('cdsSrvb'):
                 print(f"DEBUG: cdsSrvb length: {len(artifacts['cdsSrvb'])}")
             if dynamic_parameters:
@@ -575,7 +596,9 @@ def rule_agent_api(request):
                 "cdsCode": artifacts.get("cdsCode") or state.get("cds_code"),
                 "cdsBaseinfo": artifacts.get("cdsBaseinfo") or state.get("cds_baseinfo"),
                 "cdsXml": artifacts.get("cdsXml") or state.get("cds_xml"),
+                "cdsG4ba": artifacts.get("cdsG4ba"),
                 "cdsSrvd": artifacts.get("cdsSrvd"),
+                "cdsSrvdSrvdsrv": artifacts.get("cdsSrvdSrvdsrv"),
                 "cdsSrvb": artifacts.get("cdsSrvb"),
                 "generatedArtifactDir": generated_artifact_dir,
                 "dynamicParameters": dynamic_parameters,

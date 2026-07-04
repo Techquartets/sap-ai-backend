@@ -161,24 +161,39 @@ def parse_ai_response_artifacts(ai_reply):
     cds_srvd_srvdsrv = None
     cds_srvb = None
 
-    for block in xml_blocks:
+    for block in blocks:
         label = (block["label"] or "").lower()
-        if "g4ba" in label:
+        language = (block["language"] or "").lower()
+
+        if "baseinfo" in label:
+            cds_baseinfo = block["content"]
+        elif "g4ba" in label:
             cds_g4ba = block["content"]
         elif "srvd.srvdsrv" in label or "srvdsrv" in label:
             cds_srvd_srvdsrv = block["content"]
-        elif "srvd.xml" in label:
+        elif "srvd.xml" in label or "srvd" in label:
             cds_srvd = block["content"]
-        elif "srvb.xml" in label or "srvb.srvb" in label:
+        elif "srvb.xml" in label or "srvb.srvb" in label or "srvb" in label:
             cds_srvb = block["content"]
-        elif cds_xml is None:
+        elif cds_xml is None and language == "xml":
             cds_xml = block["content"]
 
     if cds_xml is None and xml_blocks:
         cds_xml = xml_blocks[0]["content"]
 
+    cds_code = None
+    for block in abap_blocks:
+        label = (block["label"] or "").lower()
+        if any(marker in label for marker in ["baseinfo", "ddls.xml", "g4ba", "srvd", "srvb"]):
+            continue
+        cds_code = block["content"]
+        break
+
+    if cds_code is None and abap_blocks:
+        cds_code = abap_blocks[0]["content"]
+
     artifacts = {
-        "cdsCode": abap_blocks[0]["content"] if abap_blocks else None,
+        "cdsCode": cds_code,
         "cdsBaseinfo": cds_baseinfo,
         "cdsXml": cds_xml,
         "cdsG4ba": cds_g4ba,

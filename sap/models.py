@@ -58,7 +58,10 @@ class Rule(models.Model):
     cds_baseinfo = models.TextField(blank=True, null=True)  # Store generated baseinfo JSON for reference
     cds_xml = models.TextField(blank=True, null=True)  # Store generated ABAP
     cds_srvd = models.TextField(blank=True, null=True)  # Store generated service definition XML
+    cds_srvd_srvdsrv = models.TextField(blank=True, null=True)  # Store generated service definition .srvdsrv artifact
     cds_srvb = models.TextField(blank=True, null=True)  # Store generated service binding XML
+    cds_srvb_xml = models.TextField(blank=True, null=True)  # Store generated service binding .srvb.xml artifact
+    cds_g4ba = models.TextField(blank=True, null=True)  # Store generated G4BA XML artifact
 
     # Metadata
     created_date = models.DateTimeField(auto_now_add=True)
@@ -111,7 +114,10 @@ class Rule(models.Model):
             'cdsBaseinfo': self.cds_baseinfo,
             'cdsXml': self.cds_xml,
             'cdsSrvd': self.cds_srvd,
+            'cdsSrvdSrvdsrv': self.cds_srvd_srvdsrv,
             'cdsSrvb': self.cds_srvb,
+            'cdsSrvbXml': self.cds_srvb_xml,
+            'cdsG4ba': self.cds_g4ba,
             'dynamicParameters': self.dynamic_parameters,
             'createdDate': self.created_date.isoformat(),
             'createdBy': self.created_by,

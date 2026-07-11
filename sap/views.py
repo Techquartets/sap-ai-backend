@@ -129,81 +129,242 @@ def persist_generated_cds_artifacts(cds_code, artifacts, base_dir=None):
 
 def parse_ai_response_artifacts(ai_reply):
     """
-    Parse the AI response to extract structured artifacts:
-    - cdsCode: ABAP CDS view code (between ```abap)
-    - cdsBaseinfo: JSON baseinfo (between ```json)
-    - cdsXml: XML definition (between ```xml)
-    - cdsG4ba: G4BA XML artifact (between ```xml with g4ba label)
-    - cdsSrvd: Service definition XML (between ```xml with srvd.xml label)
-    - cdsSrvdSrvdsrv: Service definition .srvdsrv artifact (between ```xml with srvd.srvdsrv label)
-    - cdsSrvb: Service binding XML (between ```xml with srvb.xml/srvb.srvb label)
+    Parse the AI response to extract structured artifacts and their filenames.
 
-    Returns dict with extracted artifacts.
+    Returns:
+    {
+        "cdsCode": "...",
+        "cdsCodeFilename": "...",
+
+        "cdsBaseinfo": "...",
+        "cdsBaseinfoFilename": "...",
+
+        "cdsXml": "...",
+        "cdsXmlFilename": "...",
+
+        "cdsG4ba": "...",
+        "cdsG4baFilename": "...",
+
+        "cdsSrvd": "...",
+        "cdsSrvdFilename": "...",
+
+        "cdsSrvdSrvdsrv": "...",
+        "cdsSrvdSrvdsrvFilename": "...",
+
+        "cdsSrvb": "...",
+        "cdsSrvbFilename": "..."
+    }
     """
+
     blocks = extract_code_blocks(ai_reply)
-    abap_blocks = [block for block in blocks if block["language"] == "abap"]
-    json_blocks = [block for block in blocks if block["language"] == "json"]
-    xml_blocks = [block for block in blocks if block["language"] == "xml"]
 
-    cds_baseinfo = None
-    for block in json_blocks:
-        label = (block["label"] or "").lower()
-        if "baseinfo" in label:
-            cds_baseinfo = block["content"]
-            break
+    def _find_labeled_filename(text, extension_pattern):
+        if not text:
+            return None
 
-    if cds_baseinfo is None and json_blocks:
-        cds_baseinfo = json_blocks[0]["content"]
+        match = re.search(
+            rf"`([^`\n]+\.{extension_pattern})`",
+            text,
+            re.IGNORECASE,
+        )
+        return match.group(1).strip() if match else None
 
-    cds_xml = None
-    cds_g4ba = None
-    cds_srvd = None
-    cds_srvd_srvdsrv = None
-    cds_srvb = None
+    def _derive_service_filename(content, suffix):
+        if not content:
+            return None
 
-    for block in blocks:
-        label = (block["label"] or "").lower()
-        language = (block["language"] or "").lower()
+        service_match = re.search(
+            r"define\s+service\s+([A-Za-z0-9_]+)",
+            content,
+            re.IGNORECASE,
+        )
+        if service_match:
+            return f"{service_match.group(1)}.{suffix}"
 
-        if "baseinfo" in label:
-            cds_baseinfo = block["content"]
-        elif "g4ba" in label:
-            cds_g4ba = block["content"]
-        elif "srvd.srvdsrv" in label or "srvdsrv" in label:
-            cds_srvd_srvdsrv = block["content"]
-        elif "srvd.xml" in label or "srvd" in label:
-            cds_srvd = block["content"]
-        elif "srvb.xml" in label or "srvb.srvb" in label or "srvb" in label:
-            cds_srvb = block["content"]
-        elif cds_xml is None and language == "xml":
-            cds_xml = block["content"]
+        xml_name_match = re.search(
+            r'name\s*=\s*"([A-Za-z0-9_]+)"',
+            content,
+            re.IGNORECASE,
+        )
+        if xml_name_match:
+            return f"{xml_name_match.group(1)}.{suffix}"
 
-    if cds_xml is None and xml_blocks:
-        cds_xml = xml_blocks[0]["content"]
+        binding_match = re.search(
+            r"<BINDING_NAME>\s*([A-Za-z0-9_]+)\s*</BINDING_NAME>",
+            content,
+            re.IGNORECASE,
+        )
+        if binding_match:
+            return f"{binding_match.group(1)}.{suffix}"
 
-    cds_code = None
-    for block in abap_blocks:
-        label = (block["label"] or "").lower()
-        if any(marker in label for marker in ["baseinfo", "ddls.xml", "g4ba", "srvd", "srvb"]):
-            continue
-        cds_code = block["content"]
-        break
+        group_match = re.search(
+            r"<GROUP_ID>\s*([A-Za-z0-9_]+)\s*</GROUP_ID>",
+            content,
+            re.IGNORECASE,
+        )
+        if group_match:
+            return f"{group_match.group(1)}.{suffix}"
 
-    if cds_code is None and abap_blocks:
-        cds_code = abap_blocks[0]["content"]
+        return None
+
+    abap_blocks = [b for b in blocks if b["language"] == "abap"]
+    json_blocks = [b for b in blocks if b["language"] == "json"]
+    xml_blocks = [b for b in blocks if b["language"] == "xml"]
 
     artifacts = {
-        "cdsCode": cds_code,
-        "cdsBaseinfo": cds_baseinfo,
-        "cdsXml": cds_xml,
-        "cdsG4ba": cds_g4ba,
-        "cdsSrvd": cds_srvd,
-        "cdsSrvdSrvdsrv": cds_srvd_srvdsrv,
-        "cdsSrvb": cds_srvb,
-    }
-    print("DEBUG: Extracted artifacts:", artifacts)  # Debug log
-    return artifacts
+        "cdsCode": None,
+        "cdsCodeFilename": None,
 
+        "cdsBaseinfo": None,
+        "cdsBaseinfoFilename": None,
+
+        "cdsXml": None,
+        "cdsXmlFilename": None,
+
+        "cdsG4ba": None,
+        "cdsG4baFilename": None,
+
+        "cdsSrvd": None,
+        "cdsSrvdFilename": None,
+
+        "cdsSrvdSrvdsrv": None,
+        "cdsSrvdSrvdsrvFilename": None,
+
+        "cdsSrvb": None,
+        "cdsSrvbFilename": None,
+    }
+
+    # ----------------------------
+    # JSON (Baseinfo)
+    # ----------------------------
+    for block in json_blocks:
+        label = (block.get("label") or "").strip()
+
+        if "baseinfo" in label.lower():
+            artifacts["cdsBaseinfo"] = block["content"]
+            artifacts["cdsBaseinfoFilename"] = label
+            break
+
+    if artifacts["cdsBaseinfo"] is None and json_blocks:
+        artifacts["cdsBaseinfo"] = json_blocks[0]["content"]
+        artifacts["cdsBaseinfoFilename"] = (json_blocks[0].get("label") or "").strip()
+
+    # ----------------------------
+    # XML Artifacts
+    # ----------------------------
+    for block in blocks:
+        label = (block.get("label") or "").strip()
+        lower = label.lower()
+        language = (block.get("language") or "").lower()
+
+        if "baseinfo" in lower:
+            continue
+
+        elif "g4ba" in lower:
+            artifacts["cdsG4ba"] = block["content"]
+            artifacts["cdsG4baFilename"] = label
+
+        elif "srvd.srvdsrv" in lower or "srvdsrv" in lower:
+            artifacts["cdsSrvdSrvdsrv"] = block["content"]
+            artifacts["cdsSrvdSrvdsrvFilename"] = label
+
+        elif "srvd.xml" in lower:
+            artifacts["cdsSrvd"] = block["content"]
+            artifacts["cdsSrvdFilename"] = label
+
+        elif "srvb.xml" in lower:
+            artifacts["cdsSrvb"] = block["content"]
+            artifacts["cdsSrvbFilename"] = label
+
+        elif artifacts["cdsXml"] is None and language == "xml":
+            artifacts["cdsXml"] = block["content"]
+            artifacts["cdsXmlFilename"] = label
+
+    if artifacts["cdsXml"] is None and xml_blocks:
+        artifacts["cdsXml"] = xml_blocks[0]["content"]
+        artifacts["cdsXmlFilename"] = (xml_blocks[0].get("label") or "").strip()
+
+    # ----------------------------
+    # ABAP CDS
+    # ----------------------------
+    for block in abap_blocks:
+        label = (block.get("label") or "").strip().lower()
+
+        if any(x in label for x in [
+            "baseinfo",
+            "ddls.xml",
+            "g4ba",
+            "srvd",
+            "srvb",
+        ]):
+            continue
+
+        artifacts["cdsCode"] = block["content"]
+        break
+
+    if artifacts["cdsCode"] is None and abap_blocks:
+        artifacts["cdsCode"] = abap_blocks[0]["content"]
+
+    # Generate DDLS filename if not present
+    if artifacts["cdsCode"]:
+        match = re.search(
+            r'define\s+view(?:\s+entity)?\s+([A-Za-z0-9_]+)',
+            artifacts["cdsCode"],
+            re.IGNORECASE,
+        )
+
+        if match:
+            view_name = match.group(1)
+            artifacts["cdsCodeFilename"] = f"{view_name}.ddls.asddls"
+
+            if not artifacts["cdsBaseinfoFilename"]:
+                artifacts["cdsBaseinfoFilename"] = f"{view_name}.ddls.baseinfo"
+
+            if not artifacts["cdsXmlFilename"]:
+                artifacts["cdsXmlFilename"] = f"{view_name}.ddls.xml"
+
+    # ----------------------------
+    # Filename fallbacks from reply labels/content
+    # ----------------------------
+    if not artifacts["cdsCodeFilename"]:
+        artifacts["cdsCodeFilename"] = _find_labeled_filename(ai_reply, r"ddls\.asddls")
+
+    if not artifacts["cdsBaseinfoFilename"]:
+        artifacts["cdsBaseinfoFilename"] = _find_labeled_filename(ai_reply, r"ddls\.baseinfo")
+
+    if not artifacts["cdsXmlFilename"]:
+        artifacts["cdsXmlFilename"] = _find_labeled_filename(ai_reply, r"ddls\.xml")
+
+    if not artifacts["cdsG4baFilename"]:
+        artifacts["cdsG4baFilename"] = (
+            _find_labeled_filename(ai_reply, r"g4ba\.xml")
+            or _derive_service_filename(artifacts["cdsG4ba"], "g4ba.xml")
+        )
+
+    if not artifacts["cdsSrvdSrvdsrvFilename"]:
+        artifacts["cdsSrvdSrvdsrvFilename"] = (
+            _find_labeled_filename(ai_reply, r"srvd\.srvdsrv")
+            or _derive_service_filename(artifacts["cdsSrvdSrvdsrv"], "srvd.srvdsrv")
+        )
+
+    if not artifacts["cdsSrvdFilename"]:
+        artifacts["cdsSrvdFilename"] = (
+            _find_labeled_filename(ai_reply, r"srvd\.xml")
+            or _derive_service_filename(artifacts["cdsSrvd"], "srvd.xml")
+        )
+
+    if not artifacts["cdsSrvbFilename"]:
+        artifacts["cdsSrvbFilename"] = (
+            _find_labeled_filename(ai_reply, r"srvb\.xml")
+            or _derive_service_filename(artifacts["cdsSrvb"], "srvb.xml")
+        )
+
+    print("DEBUG: Extracted artifacts:")
+    for k, v in artifacts.items():
+        if v:
+            print(f"{k}: {v if 'Filename' in k else '[CONTENT]'}")
+
+    return artifacts
 
 def extract_dynamic_parameters_from_cds(cds_code):
     """
@@ -608,17 +769,31 @@ def rule_agent_api(request):
                 "type": "rule_result" if state.get("cds_code") else "info",
                 "module": collected.get("module", "FI"),
                 "riskScore": collected.get("risk_score", 75),
-                "cdsCode": artifacts.get("cdsCode") or state.get("cds_code"),
-                "cdsBaseinfo": artifacts.get("cdsBaseinfo") or state.get("cds_baseinfo"),
-                "cdsXml": artifacts.get("cdsXml") or state.get("cds_xml"),
-                "cdsG4ba": artifacts.get("cdsG4ba"),
-                "cdsSrvd": artifacts.get("cdsSrvd"),
-                "cdsSrvdSrvdsrv": artifacts.get("cdsSrvdSrvdsrv"),
-                "cdsSrvb": artifacts.get("cdsSrvb"),
                 "generatedArtifactDir": generated_artifact_dir,
                 "dynamicParameters": dynamic_parameters,
                 "threshold": collected.get("amount_threshold", 50000),
                 "timeDiff": collected.get("days_difference", 7),
+                
+                "cdsCode": artifacts.get("cdsCode") or state.get("cds_code"),
+                "cdsCodeFilename": artifacts.get("cdsCodeFilename"),
+
+                "cdsBaseinfo": artifacts.get("cdsBaseinfo") or state.get("cds_baseinfo"),
+                "cdsBaseinfoFilename": artifacts.get("cdsBaseinfoFilename"),
+
+                "cdsXml": artifacts.get("cdsXml") or state.get("cds_xml"),
+                "cdsXmlFilename": artifacts.get("cdsXmlFilename"),
+
+                "cdsG4ba": artifacts.get("cdsG4ba"),
+                "cdsG4baFilename": artifacts.get("cdsG4baFilename"),
+
+                "cdsSrvd": artifacts.get("cdsSrvd"),
+                "cdsSrvdFilename": artifacts.get("cdsSrvdFilename"),
+
+                "cdsSrvdSrvdsrv": artifacts.get("cdsSrvdSrvdsrv"),
+                "cdsSrvdSrvdsrvFilename": artifacts.get("cdsSrvdSrvdsrvFilename"),
+
+                "cdsSrvb": artifacts.get("cdsSrvb"),
+                "cdsSrvbFilename": artifacts.get("cdsSrvbFilename"),
             }
 
             if state.get("session_ended") or state.get("cds_delivered"):

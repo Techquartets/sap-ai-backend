@@ -99,6 +99,13 @@ def rules_list(request):
                 cds_srvb=body.get('cdsSrvb') or None,
                 cds_srvb_xml=body.get('cdsSrvbXml') or body.get('cdsSrvb') or None,
                 cds_g4ba=body.get('cdsG4ba') or None,
+                cds_code_filename=body.get("cdsCodeFilename"),
+                cds_baseinfo_filename=body.get("cdsBaseinfoFilename"),
+                cds_xml_filename=body.get("cdsXmlFilename"),
+                cds_g4ba_filename=body.get("cdsG4baFilename"),
+                cds_srvd_filename=body.get("cdsSrvdFilename"),
+                cds_srvd_srvdsrv_filename=body.get("cdsSrvdSrvdsrvFilename"),
+                cds_srvb_filename=body.get("cdsSrvbFilename"),
                 created_by=body.get('createdBy', 'API'),
                 deployed_env=body.get('deployedEnv'),
             )
@@ -178,6 +185,20 @@ def rule_detail(request, rule_id):
                 rule.cds_srvb_xml = body['cdsSrvbXml']
             if 'cdsG4ba' in body and body.get('cdsG4ba'):
                 rule.cds_g4ba = body['cdsG4ba']
+            if 'cdsCodeFilename' in body:
+                rule.cds_code_filename = body.get('cdsCodeFilename') or None
+            if 'cdsBaseinfoFilename' in body:
+                rule.cds_baseinfo_filename = body.get('cdsBaseinfoFilename') or None
+            if 'cdsXmlFilename' in body:
+                rule.cds_xml_filename = body.get('cdsXmlFilename') or None
+            if 'cdsG4baFilename' in body:
+                rule.cds_g4ba_filename = body.get('cdsG4baFilename') or None
+            if 'cdsSrvdFilename' in body:
+                rule.cds_srvd_filename = body.get('cdsSrvdFilename') or None
+            if 'cdsSrvdSrvdsrvFilename' in body:
+                rule.cds_srvd_srvdsrv_filename = body.get('cdsSrvdSrvdsrvFilename') or None
+            if 'cdsSrvbFilename' in body:
+                rule.cds_srvb_filename = body.get('cdsSrvbFilename') or None
 
             rule.save()
             
@@ -447,6 +468,14 @@ def deploy_rule(request, rule_id):
         cds_srvb = body.get("cdsSrvb") or body.get("cdsSrvbXml") or rule.cds_srvb or rule.cds_srvb_xml
         cds_srvb_xml = body.get("cdsSrvbXml") or body.get("cdsSrvb") or rule.cds_srvb_xml or rule.cds_srvb
         cds_g4ba = body.get("cdsG4ba") or rule.cds_g4ba
+        # Prioritize filenames from request (AI response flow), then DB values.
+        cds_code_filename = body.get("cdsCodeFilename") or rule.cds_code_filename
+        cds_baseinfo_filename = body.get("cdsBaseinfoFilename") or rule.cds_baseinfo_filename
+        cds_xml_filename = body.get("cdsXmlFilename") or rule.cds_xml_filename
+        cds_g4ba_filename = body.get("cdsG4baFilename") or rule.cds_g4ba_filename
+        cds_srvd_filename = body.get("cdsSrvdFilename") or rule.cds_srvd_filename
+        cds_srvd_srvdsrv_filename = body.get("cdsSrvdSrvdsrvFilename") or rule.cds_srvd_srvdsrv_filename
+        cds_srvb_filename = body.get("cdsSrvbFilename") or rule.cds_srvb_filename
 
         view_name = body.get("viewName")
         if not view_name:
@@ -506,6 +535,30 @@ def deploy_rule(request, rule_id):
             if not cds_srvb:
                 cds_srvb = body["cdsSrvbXml"]
 
+        # Save any filenames passed in during deploy so all future deploys reuse
+        # exactly the same artifact names that came from AI response.
+        if "cdsCodeFilename" in body and body.get("cdsCodeFilename"):
+            rule.cds_code_filename = body["cdsCodeFilename"]
+            cds_code_filename = body["cdsCodeFilename"]
+        if "cdsBaseinfoFilename" in body and body.get("cdsBaseinfoFilename"):
+            rule.cds_baseinfo_filename = body["cdsBaseinfoFilename"]
+            cds_baseinfo_filename = body["cdsBaseinfoFilename"]
+        if "cdsXmlFilename" in body and body.get("cdsXmlFilename"):
+            rule.cds_xml_filename = body["cdsXmlFilename"]
+            cds_xml_filename = body["cdsXmlFilename"]
+        if "cdsG4baFilename" in body and body.get("cdsG4baFilename"):
+            rule.cds_g4ba_filename = body["cdsG4baFilename"]
+            cds_g4ba_filename = body["cdsG4baFilename"]
+        if "cdsSrvdFilename" in body and body.get("cdsSrvdFilename"):
+            rule.cds_srvd_filename = body["cdsSrvdFilename"]
+            cds_srvd_filename = body["cdsSrvdFilename"]
+        if "cdsSrvdSrvdsrvFilename" in body and body.get("cdsSrvdSrvdsrvFilename"):
+            rule.cds_srvd_srvdsrv_filename = body["cdsSrvdSrvdsrvFilename"]
+            cds_srvd_srvdsrv_filename = body["cdsSrvdSrvdsrvFilename"]
+        if "cdsSrvbFilename" in body and body.get("cdsSrvbFilename"):
+            rule.cds_srvb_filename = body["cdsSrvbFilename"]
+            cds_srvb_filename = body["cdsSrvbFilename"]
+
         # ---------------------------------------------------------------------
         # Validations
         # ---------------------------------------------------------------------
@@ -532,12 +585,19 @@ def deploy_rule(request, rule_id):
         # Build GitHub File Paths
         # ---------------------------------------------------------------------
 
-        base_path = f"src/{view_name.lower()}"
         service_binding_content = cds_srvb or cds_srvb_xml
+        # Fallback to old naming for older rules
+        cds_code_filename = cds_code_filename or f"{view_name.lower()}.ddls.asddls"
+        cds_baseinfo_filename = cds_baseinfo_filename or f"{view_name.lower()}.ddls.baseinfo"
+        cds_xml_filename = cds_xml_filename or f"{view_name.lower()}.ddls.xml"
+        cds_g4ba_filename = cds_g4ba_filename or f"{view_name.lower()}.g4ba.xml"
+        cds_srvd_filename = cds_srvd_filename or f"{view_name.lower()}.srvd.xml"
+        cds_srvd_srvdsrv_filename = cds_srvd_srvdsrv_filename or f"{view_name.lower()}.srvd.srvdsrv"
+        cds_srvb_filename = cds_srvb_filename or f"{view_name.lower()}.srvb.xml"
         
         files_to_deploy = [
             {
-                "path": f"{base_path}.ddls.asddls",
+                "path": f"src/{cds_code_filename}",
                 "content": cds_code,
                 "name": "CDS Code"
             }
@@ -546,42 +606,42 @@ def deploy_rule(request, rule_id):
         # Add optional files if provided and not empty
         if cds_baseinfo and cds_baseinfo.strip():
             files_to_deploy.append({
-                "path": f"{base_path}.ddls.baseinfo",
+                "path": f"src/{cds_baseinfo_filename}",
                 "content": cds_baseinfo,
                 "name": "Baseinfo"
             })
         
         if cds_xml and cds_xml.strip():
             files_to_deploy.append({
-                "path": f"{base_path}.ddls.xml",
+                "path": f"src/{cds_xml_filename}",
                 "content": cds_xml,
                 "name": "XML Definition"
             })
 
         if cds_g4ba and cds_g4ba.strip():
             files_to_deploy.append({
-                "path": f"{base_path}.g4ba.xml",
+                "path": f"src/{cds_g4ba_filename}",
                 "content": cds_g4ba,
                 "name": "G4BA Definition"
             })
 
         if cds_srvd and cds_srvd.strip():
             files_to_deploy.append({
-                "path": f"{base_path}.srvd.xml",
+                "path": f"src/{cds_srvd_filename}",
                 "content": cds_srvd,
                 "name": "Service Definition"
             })
 
         if cds_srvd_srvdsrv and cds_srvd_srvdsrv.strip():
             files_to_deploy.append({
-                "path": f"{base_path}.srvd.srvdsrv",
+                "path": f"src/{cds_srvd_srvdsrv_filename}",
                 "content": cds_srvd_srvdsrv,
                 "name": "Service Definition (srvdsrv)"
             })
 
         if service_binding_content and service_binding_content.strip():
             files_to_deploy.append({
-                "path": f"{base_path}.srvb.xml",
+                "path": f"src/{cds_srvb_filename}",
                 "content": service_binding_content,
                 "name": "Service Binding"
             })

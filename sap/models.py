@@ -62,7 +62,13 @@ class Rule(models.Model):
     cds_srvb = models.TextField(blank=True, null=True)  # Store generated service binding XML
     cds_srvb_xml = models.TextField(blank=True, null=True)  # Store generated service binding .srvb.xml artifact
     cds_g4ba = models.TextField(blank=True, null=True)  # Store generated G4BA XML artifact
-
+    cds_code_filename = models.CharField(max_length=255, blank=True, null=True)
+    cds_baseinfo_filename = models.CharField(max_length=255, blank=True, null=True)
+    cds_xml_filename = models.CharField(max_length=255, blank=True, null=True)
+    cds_g4ba_filename = models.CharField(max_length=255, blank=True, null=True)
+    cds_srvd_filename = models.CharField(max_length=255, blank=True, null=True)
+    cds_srvd_srvdsrv_filename = models.CharField(max_length=255, blank=True, null=True)
+    cds_srvb_filename = models.CharField(max_length=255, blank=True, null=True)
     # Metadata
     created_date = models.DateTimeField(auto_now_add=True)
     updated_date = models.DateTimeField(auto_now=True)
@@ -118,6 +124,13 @@ class Rule(models.Model):
             'cdsSrvb': self.cds_srvb,
             'cdsSrvbXml': self.cds_srvb_xml,
             'cdsG4ba': self.cds_g4ba,
+            'cdsCodeFilename': self.cds_code_filename,
+            'cdsBaseinfoFilename': self.cds_baseinfo_filename,
+            'cdsXmlFilename': self.cds_xml_filename,
+            'cdsG4baFilename': self.cds_g4ba_filename,
+            'cdsSrvdFilename': self.cds_srvd_filename,
+            'cdsSrvdSrvdsrvFilename': self.cds_srvd_srvdsrv_filename,
+            'cdsSrvbFilename': self.cds_srvb_filename,
             'dynamicParameters': self.dynamic_parameters,
             'createdDate': self.created_date.isoformat(),
             'createdBy': self.created_by,

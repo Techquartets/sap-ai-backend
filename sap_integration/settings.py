@@ -46,6 +46,12 @@ SAP_CONFIG = {
     "PASSWORD": os.getenv("SAP_PASSWORD"),
     "VERIFY_SSL": os.getenv("SAP_VERIFY_SSL") == "True",
 }
+
+# Fernet key used to encrypt secrets at rest (e.g. BYOL LLM API keys).
+# Generate a stable value for production with:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# If unset, a key is derived from SECRET_KEY (fine for development only).
+LLM_ENCRYPTION_KEY = os.getenv("LLM_ENCRYPTION_KEY", "")
 # Application definition
 
 INSTALLED_APPS = [

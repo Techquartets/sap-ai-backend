@@ -24,7 +24,9 @@ from django.contrib.auth.models import User
 from django.contrib.auth import authenticate, login as django_login
 from django.contrib.auth.hashers import make_password
 from django.utils import timezone
-from .models import SecurityUser, FailedLoginAttempt
+from .models import Notification, SecurityUser, FailedLoginAttempt
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth import logout
 
 
 CHAT_STATES = {}
@@ -410,6 +412,15 @@ def rule_agent_api(request):
                 "message": f"rule_agent not found at {agent_root}",
             }, status=500)
 
+        from sap.models import LLMSettings
+
+        llm_settings = LLMSettings.get_settings()
+        if not llm_settings.llm_enabled:
+            return JsonResponse({
+                "status": "error",
+                "message": "LLM usage is currently disabled by an administrator.",
+            }, status=503)
+
         saved_modules = {
             name: mod
             for name, mod in list(sys.modules.items())
@@ -423,6 +434,21 @@ def rule_agent_api(request):
             sys.path.insert(0, agent_root)
             inserted_path = True
 
+        from sap.services.llm.runtime_config import (
+            LLMConfigError,
+            prepare_llm_invocation_context,
+            reset_llm_invocation_context,
+        )
+
+        try:
+            context_token = prepare_llm_invocation_context(
+                user=_get_request_security_user(request),
+                llm_settings=llm_settings,
+                agent_name="rule_agent",
+            )
+        except LLMConfigError as exc:
+            return JsonResponse({"status": "error", "message": str(exc)}, status=503)
+
         try:
             from agent.graph import build_graph
 
@@ -435,12 +461,15 @@ def rule_agent_api(request):
             if not state:
                 state = _initial_rule_agent_state()
 
-            # Invoke graph with previous state
-            messages = list(state.get("messages", [])) + [HumanMessage(content=user_input)]
-            state = graph.invoke({
-                **state,
-                "messages": messages
-            })
+            try:
+                # Invoke graph with previous state
+                messages = list(state.get("messages", [])) + [HumanMessage(content=user_input)]
+                state = graph.invoke({
+                    **state,
+                    "messages": messages
+                })
+            finally:
+                reset_llm_invocation_context(context_token)
 
             # Save updated state
             CHAT_STATES[session_id] = state
@@ -631,10 +660,36 @@ def complete_fraud_detection_flow(request):
             }, status=400)
 
         # Step 1: Generate fraud detection rule using AI Agent
-        _reload_rule_agent_modules()
-        from agent.graph import process_rule_request
+        from sap.models import LLMSettings
+        from sap.services.llm.runtime_config import (
+            LLMConfigError,
+            prepare_llm_invocation_context,
+            reset_llm_invocation_context,
+        )
 
-        rule_result = process_rule_request(user_input)
+        llm_settings = LLMSettings.get_settings()
+        if not llm_settings.llm_enabled:
+            return JsonResponse({
+                "status": "error",
+                "message": "LLM usage is currently disabled by an administrator.",
+            }, status=503)
+
+        try:
+            context_token = prepare_llm_invocation_context(
+                user=_get_request_security_user(request),
+                llm_settings=llm_settings,
+                agent_name="rule_agent",
+            )
+        except LLMConfigError as exc:
+            return JsonResponse({"status": "error", "message": str(exc)}, status=503)
+
+        try:
+            _reload_rule_agent_modules()
+            from agent.graph import process_rule_request
+
+            rule_result = process_rule_request(user_input)
+        finally:
+            reset_llm_invocation_context(context_token)
 
         if rule_result.get("status") == "error":
             return JsonResponse(rule_result, status=500)
@@ -1418,7 +1473,10 @@ def list_detected_anomalies(request):
 def case_detail(request, case_id):
     """Get or update a single case by case_id."""
     try:
-        anomaly = DetectedAnomaly.objects.get(case_id=case_id)
+        anomaly = DetectedAnomaly.objects.select_related(
+            "assigned_to__user",
+            "rule",
+        ).get(case_id=case_id)
     except DetectedAnomaly.DoesNotExist:
         return JsonResponse({
             "status": "error",
@@ -1440,9 +1498,27 @@ def case_detail(request, case_id):
         }, status=400)
 
     try:
-        assignee = body.get("assignee")
-        if assignee:
-            anomaly.assignee = assignee
+        old_assignee_id = anomaly.assigned_to_id
+        assignee_id = body.get("assigneeId")
+        if assignee_id is not None:
+            if assignee_id:
+                try:
+                    security_user = SecurityUser.objects.get(
+                        id=assignee_id,
+                        status="Active",
+                        is_locked=False,
+                    )
+                except SecurityUser.DoesNotExist:
+                    return JsonResponse({
+                        "status": "error",
+                        "message": f"Assignee user '{assignee_id}' not found",
+                    }, status=400)
+                anomaly.assigned_to = security_user
+                anomaly.assignee = security_user.to_dict()["name"]
+            else:
+                anomaly.assigned_to = None
+                anomaly.assignee = "Unassigned"
+
             if anomaly.case_status == "New":
                 anomaly.case_status = "Investigating"
 
@@ -1476,6 +1552,24 @@ def case_detail(request, case_id):
 
         anomaly.save()
 
+        new_assignee_id = anomaly.assigned_to_id
+        if (
+            assignee_id is not None
+            and new_assignee_id
+            and new_assignee_id != old_assignee_id
+            and anomaly.risk_level == "CRITICAL"
+        ):
+            from sap.services.notification_service import notify_critical_case_assigned
+
+            case_title = (
+                anomaly.rule.name if anomaly.rule else anomaly.vendor_name or ""
+            )
+            notify_critical_case_assigned(
+                anomaly.assigned_to,
+                anomaly.case_id,
+                case_title,
+            )
+
         return JsonResponse({
             "status": "success",
             "data": anomaly.to_dict(),
@@ -1501,6 +1595,15 @@ def _request_user_role(request):
         return None
     try:
         return SecurityUser.objects.get(user=request.user).role
+    except SecurityUser.DoesNotExist:
+        return None
+
+
+def _get_request_security_user(request):
+    if not getattr(request, 'user', None) or not request.user.is_authenticated:
+        return None
+    try:
+        return SecurityUser.objects.get(user=request.user)
     except SecurityUser.DoesNotExist:
         return None
 
@@ -1668,6 +1771,8 @@ def login_api(request):
             }, status=401)
 
         django_login(request, user)
+        print("Session Key:", request.session.session_key)
+        print("Authenticated:", request.user.is_authenticated)
 
         security_user.ip_address = client_ip
         security_user.save()
@@ -2016,3 +2121,181 @@ def delete_failed_login(request, login_id):
             "status": "error",
             "message": str(e)
         }, status=500)
+
+@csrf_exempt
+@require_http_methods(["POST"])
+@login_required
+def logout_api(request):
+
+    logout(request)
+
+    return JsonResponse({
+        "success": True
+    })
+
+@csrf_exempt
+@login_required
+@require_http_methods(["GET"])
+def notification_stream(request):
+    """SSE stream for real-time notifications for the authenticated user."""
+
+    try:
+        security_user = SecurityUser.objects.get(user=request.user)
+    except SecurityUser.DoesNotExist:
+        return JsonResponse({"error": "User not found"}, status=404)
+
+    from sap.services.notification_sse import hub
+    import queue as queue_module
+
+    def event_stream():
+        subscriber = hub.subscribe(security_user.id)
+        try:
+            unread_count = Notification.objects.filter(
+                recipient=security_user,
+                is_read=False,
+            ).count()
+            yield (
+                "event: connected\n"
+                f"data: {json.dumps({'unreadCount': unread_count})}\n\n"
+            )
+
+            while True:
+                try:
+                    payload = subscriber.get(timeout=25)
+                    yield f"event: notification\ndata: {json.dumps(payload)}\n\n"
+                except queue_module.Empty:
+                    yield ": keepalive\n\n"
+        except GeneratorExit:
+            pass
+        finally:
+            hub.unsubscribe(security_user.id, subscriber)
+
+    response = StreamingHttpResponse(event_stream(), content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    response["X-Accel-Buffering"] = "no"
+    return response
+
+
+@csrf_exempt
+@login_required
+@require_http_methods(["GET"])
+def get_notifications(request):
+    """
+    Return notifications for a user.
+    """
+
+    try:
+        security_user = SecurityUser.objects.get(
+            user=request.user
+        )
+    except SecurityUser.DoesNotExist:
+        return JsonResponse(
+            {"error": "User not found"},
+            status=404,
+        )
+
+    notifications = Notification.objects.filter(
+        recipient=security_user
+    ).order_by("-created_at")
+
+    unread_count = notifications.filter(is_read=False).count()
+
+    return JsonResponse(
+        {
+            "notifications": [
+                n.to_dict()
+                for n in notifications
+            ],
+            "unreadCount": unread_count,
+        }
+    )
+
+@csrf_exempt
+@login_required
+@require_http_methods(["PATCH"])
+def mark_notification_read(request, notification_id):
+
+    security_user = request.user.securityuser
+
+    try:
+        notification = Notification.objects.get(
+            id=notification_id,
+            recipient=security_user,
+        )
+    except Notification.DoesNotExist:
+        return JsonResponse(
+            {"error": "Notification not found"},
+            status=404,
+        )
+
+    notification.is_read = True
+    notification.save(update_fields=["is_read"])
+
+    return JsonResponse(
+        {
+            "success": True,
+            "message": "Notification marked as read",
+        }
+    )
+
+@csrf_exempt
+@login_required
+@require_http_methods(["PATCH"])
+def mark_all_notifications_read(request):
+
+    try:
+        security_user = SecurityUser.objects.get(
+            user=request.user
+        )
+
+    except SecurityUser.DoesNotExist:
+        return JsonResponse(
+            {"error": "User not found"},
+            status=404,
+        )
+
+    Notification.objects.filter(
+        recipient=security_user,
+        is_read=False,
+    ).update(
+        is_read=True
+    )
+
+    return JsonResponse(
+        {
+            "success": True,
+            "message": "All notifications marked as read",
+        }
+    )
+
+
+@csrf_exempt
+@login_required
+@require_http_methods(["DELETE"])
+def delete_notification(request, notification_id):
+    try:
+        security_user = SecurityUser.objects.get(user=request.user)
+    except SecurityUser.DoesNotExist:
+        return JsonResponse({"error": "User not found"}, status=404)
+
+    try:
+        notification = Notification.objects.get(
+            id=notification_id,
+            recipient=security_user,
+        )
+    except Notification.DoesNotExist:
+        return JsonResponse(
+            {"error": "Notification not found"},
+            status=404,
+        )
+
+    was_unread = not notification.is_read
+    notification.delete()
+
+    return JsonResponse(
+        {
+            "success": True,
+            "message": "Notification deleted",
+            "wasUnread": was_unread,
+        }
+    )

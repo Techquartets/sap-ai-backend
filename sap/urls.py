@@ -14,6 +14,7 @@ from .views import (
     list_detected_anomalies,
     case_detail,
     login_api,
+    logout_api,
     get_security_stats,
     get_security_users,
     create_security_user,
@@ -24,6 +25,18 @@ from .views import (
     toggle_failed_login_block,
     delete_failed_login,
     update_security_user,
+    get_notifications,
+    notification_stream,
+    mark_notification_read,
+    mark_all_notifications_read,
+    delete_notification,
+)
+from .llm_views import (
+    llm_settings_api,
+    create_llm_model_pricing,
+    llm_model_pricing_detail,
+    create_byol_budget,
+    byol_budget_detail,
 )
 from .rule_views import (
     rules_list,
@@ -71,9 +84,9 @@ urlpatterns = [
     path("rules/<str:rule_id>/deploy/", deploy_rule, name='deploy_rule'),
     path("generate-test-data/", generate_test_data, name='generate_test_data'),
 
-
     # SECURITY AUTHENTICATION APIs
     path("security/login/", login_api, name="login_api"),
+    path("security/logout/", logout_api, name="logout_api"),
     path("security/stats/", get_security_stats, name="get_security_stats"),
     path("security/users/", get_security_users, name="get_security_users"), 
     path("security/users/create/", create_security_user, name="create_security_user"),
@@ -84,4 +97,18 @@ urlpatterns = [
     path("security/failed-logins/<int:login_id>/toggle-block/", toggle_failed_login_block, name="toggle_failed_login_block"),
     path("security/failed-logins/<int:login_id>/delete/", delete_failed_login, name="delete_failed_login"),
     path("security/users/<int:user_id>/update/", update_security_user, name="update_security_user"),
+
+    # Notifications
+    path("notifications/stream/", notification_stream, name="notification_stream"),
+    path("notifications/", get_notifications, name="get_notifications"),
+    path("notifications/read-all/", mark_all_notifications_read, name="mark_all_notifications_read"),
+    path("notifications/<int:notification_id>/read/", mark_notification_read, name="mark_notification_read"),
+    path("notifications/<int:notification_id>/", delete_notification, name="delete_notification"),
+
+    # LLM settings & usage
+    path("llm/settings/", llm_settings_api, name="llm_settings_api"),
+    path("llm/model-pricing/", create_llm_model_pricing, name="create_llm_model_pricing"),
+    path("llm/model-pricing/<int:pricing_id>/", llm_model_pricing_detail, name="llm_model_pricing_detail"),
+    path("llm/byol-budgets/", create_byol_budget, name="create_byol_budget"),
+    path("llm/byol-budgets/<int:budget_id>/", byol_budget_detail, name="byol_budget_detail"),
 ]

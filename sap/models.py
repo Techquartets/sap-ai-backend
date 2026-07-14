@@ -477,6 +477,13 @@ class DetectedAnomaly(models.Model):
     ]
 
     assignee = models.CharField(max_length=255, blank=True, default='Unassigned')
+    assigned_to = models.ForeignKey(
+        'SecurityUser',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='assigned_cases',
+    )
     case_status = models.CharField(max_length=32, choices=CASE_STATUS_CHOICES, default='New')
     closure_status = models.CharField(
         max_length=32,
@@ -522,6 +529,13 @@ class DetectedAnomaly(models.Model):
     
     def __str__(self):
         return f"{self.case_id} - {self.vendor_name} ({self.risk_score})"
+
+    def _assignee_display(self):
+        if self.assigned_to_id:
+            return self.assigned_to.to_dict()["name"]
+        if self.assignee and self.assignee != "Unassigned":
+            return self.assignee
+        return "Unassigned"
     
     def to_dict(self):
         """Serialize to frontend-compatible format"""
@@ -544,7 +558,8 @@ class DetectedAnomaly(models.Model):
             'detectedAt': self.detected_at.isoformat(),
             'ruleId': self.rule.id if self.rule else None,
             'simId': self.simulation.sim_id if self.simulation else None,
-            'assignee': self.assignee or 'Unassigned',
+            'assignee': self._assignee_display(),
+            'assigneeId': self.assigned_to_id,
             'caseStatus': self.case_status,
             'status': self.case_status,
             'closureStatus': self.closure_status,
@@ -663,3 +678,340 @@ class FailedLoginAttempt(models.Model):
             "lastAttempt": local_dt.strftime("%b %d, %H:%M IST"),
             "blocked": self.blocked
         }
+
+class Notification(models.Model):
+
+    TYPE_CHOICES = [
+        ("SCHEDULE_FAILED", "Schedule Failed"),
+        ("SCHEDULER_STOPPED", "Scheduler Stopped"),
+        ("CASE_ASSIGNED", "Critical Case Assigned"),
+        ("LLM_BUDGET_WARNING", "LLM Budget Warning"),
+        ("LLM_BUDGET_EXHAUSTED", "LLM Budget Exhausted"),
+        ("LLM_USER_ALLOCATION_EXHAUSTED", "LLM User Allocation Exhausted"),
+        ("BYOL_INVALID_API_KEY", "BYOL Invalid API Key"),
+        ("BYOL_CREDITS_EXHAUSTED", "BYOL Credits Exhausted"),
+    ]
+
+    SEVERITY_CHOICES = [
+        ("CRITICAL", "Critical"),
+        ("WARNING", "Warning"),
+        ("INFO", "Info"),
+    ]
+
+    recipient = models.ForeignKey(
+        SecurityUser,
+        on_delete=models.CASCADE,
+        related_name="notifications"
+    )
+
+    notification_type = models.CharField(
+        max_length=50,
+        choices=TYPE_CHOICES
+    )
+
+    severity = models.CharField(
+        max_length=20,
+        choices=SEVERITY_CHOICES,
+        default="INFO"
+    )
+
+    title = models.CharField(max_length=255)
+
+    message = models.TextField()
+
+    is_read = models.BooleanField(default=False)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    link = models.CharField(
+        max_length=255,
+        blank=True,
+        default=""
+    )
+
+    metadata = models.JSONField(
+        default=dict,
+        blank=True,
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "type": self.notification_type,
+            "severity": self.severity,
+            "title": self.title,
+            "message": self.message,
+            "read": self.is_read,
+            "createdAt": self.created_at.isoformat(),
+            "link": self.link,
+            "metadata": self.metadata,
+        }
+
+    def __str__(self):
+        return f"{self.title} -> {self.recipient.user.email}"
+
+
+class LLMSettings(models.Model):
+    BILLING_MODE_CHOICES = [
+        ("platform", "Platform"),
+        ("byol", "Bring Your Own LLM"),
+    ]
+
+    billing_mode = models.CharField(
+        max_length=20,
+        choices=BILLING_MODE_CHOICES,
+        default="platform",
+    )
+    monthly_budget = models.DecimalField(
+        max_digits=12,
+        decimal_places=4,
+        default=1000,
+        help_text="Monthly platform LLM budget in USD",
+    )
+    warning_threshold = models.DecimalField(
+        max_digits=5,
+        decimal_places=4,
+        default=0.9,
+        help_text="Fraction of monthly budget that triggers a warning (e.g. 0.9 = 90%)",
+    )
+    hard_limit = models.DecimalField(
+        max_digits=12,
+        decimal_places=4,
+        default=1000,
+        help_text="Hard spending cap in USD for the current month",
+    )
+    oversubscription_factor = models.DecimalField(
+        max_digits=6,
+        decimal_places=4,
+        default=1.5,
+        help_text="Multiplier applied to per-user recommended allocation",
+    )
+    selected_provider = models.CharField(max_length=50, default="openai")
+    selected_model = models.CharField(max_length=100, default="gpt-5.4")
+    active_byol_budget = models.ForeignKey(
+        "BYOLLMBudget",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    llm_enabled = models.BooleanField(default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name_plural = "LLM settings"
+
+    @classmethod
+    def get_settings(cls):
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def to_dict(self):
+        return {
+            "billingMode": self.billing_mode,
+            "monthlyBudget": float(self.monthly_budget),
+            "warningThreshold": float(self.warning_threshold),
+            "warningThresholdPercent": float(self.warning_threshold) * 100,
+            "hardLimit": float(self.hard_limit),
+            "oversubscriptionFactor": float(self.oversubscription_factor),
+            "selectedProvider": self.selected_provider,
+            "selectedModel": self.selected_model,
+            "activeByolBudgetId": self.active_byol_budget_id,
+            "llmEnabled": self.llm_enabled,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class LLMModelPricing(models.Model):
+    provider = models.CharField(max_length=50)
+    model = models.CharField(max_length=100)
+    prompt_price_per_1m = models.DecimalField(
+        max_digits=12,
+        decimal_places=6,
+        help_text="USD per 1,000,000 prompt/input tokens",
+    )
+    completion_price_per_1m = models.DecimalField(
+        max_digits=12,
+        decimal_places=6,
+        help_text="USD per 1,000,000 completion/output tokens",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["provider", "model"]
+        unique_together = [["provider", "model"]]
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "provider": self.provider,
+            "model": self.model,
+            "promptPricePer1m": float(self.prompt_price_per_1m),
+            "completionPricePer1m": float(self.completion_price_per_1m),
+            "isActive": self.is_active,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+    def __str__(self):
+        return f"{self.provider}/{self.model}"
+
+
+class BYOLLMBudget(models.Model):
+    provider = models.CharField(max_length=50)
+    # Stores the Fernet-encrypted API key at rest. Never assign plaintext
+    # directly; use ``set_api_key()`` / ``get_api_key()`` instead.
+    api_key = models.CharField(max_length=1024, blank=True, default="")
+    model = models.CharField(max_length=100)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+
+    def set_api_key(self, plaintext):
+        """Encrypt and store an API key. Empty input clears the stored key."""
+        from sap.services.llm.crypto import encrypt_secret
+
+        self.api_key = encrypt_secret((plaintext or "").strip())
+
+    def get_api_key(self):
+        """Return the decrypted plaintext API key (empty string if unset)."""
+        from sap.services.llm.crypto import decrypt_secret
+
+        return decrypt_secret(self.api_key)
+
+    def to_dict(self):
+        plaintext = self.get_api_key()
+        masked_key = ""
+        if plaintext:
+            masked_key = f"{'*' * max(0, len(plaintext) - 4)}{plaintext[-4:]}"
+        return {
+            "id": self.id,
+            "provider": self.provider,
+            "apiKey": masked_key,
+            "hasApiKey": bool(plaintext),
+            "model": self.model,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+    def __str__(self):
+        return f"BYOL {self.provider}/{self.model}"
+
+
+class PlatformLLMBudget(models.Model):
+    month = models.PositiveSmallIntegerField()
+    year = models.PositiveSmallIntegerField()
+    current_spend = models.DecimalField(
+        max_digits=12,
+        decimal_places=6,
+        default=0,
+    )
+    warning_notification_sent = models.BooleanField(default=False)
+    limit_notification_sent = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [["month", "year"]]
+        ordering = ["-year", "-month"]
+
+    def to_dict(self):
+        return {
+            "month": self.month,
+            "year": self.year,
+            "currentSpend": float(self.current_spend),
+            "warningNotificationSent": self.warning_notification_sent,
+            "limitNotificationSent": self.limit_notification_sent,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+        }
+
+    def __str__(self):
+        return f"Platform budget {self.year}-{self.month:02d}"
+
+
+class UserLLMUsage(models.Model):
+    user = models.ForeignKey(
+        SecurityUser,
+        on_delete=models.CASCADE,
+        related_name="llm_usage_records",
+    )
+    month = models.PositiveSmallIntegerField()
+    year = models.PositiveSmallIntegerField()
+    prompt_tokens = models.BigIntegerField(default=0)
+    completion_tokens = models.BigIntegerField(default=0)
+    total_tokens = models.BigIntegerField(default=0)
+    total_cost = models.DecimalField(max_digits=12, decimal_places=6, default=0)
+    recommended_allocation_notification_sent = models.BooleanField(default=False)
+    request_count = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = [["user", "month", "year"]]
+        ordering = ["-year", "-month"]
+
+    def to_dict(self):
+        return {
+            "userId": self.user_id,
+            "userName": self.user.to_dict()["name"],
+            "month": self.month,
+            "year": self.year,
+            "promptTokens": self.prompt_tokens,
+            "completionTokens": self.completion_tokens,
+            "totalTokens": self.total_tokens,
+            "totalCost": float(self.total_cost),
+            "requestCount": self.request_count,
+            "updatedAt": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+    def __str__(self):
+        return f"{self.user} {self.year}-{self.month:02d}"
+
+
+class LLMUsage(models.Model):
+    user = models.ForeignKey(
+        SecurityUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="llm_requests",
+    )
+    provider = models.CharField(max_length=50)
+    model = models.CharField(max_length=100)
+    agent_name = models.CharField(max_length=100, blank=True, default="")
+    prompt_tokens = models.PositiveIntegerField(default=0)
+    completion_tokens = models.PositiveIntegerField(default=0)
+    total_tokens = models.PositiveIntegerField(default=0)
+    cost = models.DecimalField(max_digits=12, decimal_places=6, default=0)
+    success = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["-created_at"]),
+            models.Index(fields=["user", "-created_at"]),
+        ]
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "userId": self.user_id,
+            "provider": self.provider,
+            "model": self.model,
+            "agentName": self.agent_name,
+            "promptTokens": self.prompt_tokens,
+            "completionTokens": self.completion_tokens,
+            "totalTokens": self.total_tokens,
+            "cost": float(self.cost),
+            "success": self.success,
+            "createdAt": self.created_at.isoformat() if self.created_at else None,
+        }
+
+    def __str__(self):
+        return f"{self.provider}/{self.model} ({self.total_tokens} tokens)"

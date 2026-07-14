@@ -997,6 +997,18 @@ def generate_test_data(request):
             status=500,
         )
 
+    from sap.models import LLMSettings
+
+    llm_settings = LLMSettings.get_settings()
+    if not llm_settings.llm_enabled:
+        return JsonResponse(
+            {
+                'status': 'error',
+                'message': 'LLM usage is currently disabled by an administrator.',
+            },
+            status=503,
+        )
+
     saved_modules = {
         name: mod
         for name, mod in list(sys.modules.items())
@@ -1010,19 +1022,38 @@ def generate_test_data(request):
         sys.path.insert(0, agent_root)
         inserted_path = True
 
+    from sap.services.llm.runtime_config import (
+        LLMConfigError,
+        prepare_llm_invocation_context,
+        reset_llm_invocation_context,
+    )
+    from sap.views import _get_request_security_user
+
+    try:
+        context_token = prepare_llm_invocation_context(
+            user=_get_request_security_user(request),
+            llm_settings=llm_settings,
+            agent_name="generate_test_data_agent",
+        )
+    except LLMConfigError as exc:
+        return JsonResponse({"status": "error", "message": str(exc)}, status=503)
+
     try:
         from agent.graph import build_graph
         from langchain_core.messages import AIMessage  # noqa: F401  (type ref)
 
         graph = build_graph()
-        state = graph.invoke(
-            {
-                'messages': [],
-                'cds_source': cds_source,
-                'rule_context': rule_context,
-                'session_ended': False,
-            }
-        )
+        try:
+            state = graph.invoke(
+                {
+                    'messages': [],
+                    'cds_source': cds_source,
+                    'rule_context': rule_context,
+                    'session_ended': False,
+                }
+            )
+        finally:
+            reset_llm_invocation_context(context_token)
 
         output = ''
         if state.get('messages'):

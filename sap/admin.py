@@ -9,6 +9,13 @@ from .models import (
     DetectedAnomaly,
     SecurityUser,
     FailedLoginAttempt,
+    Notification,
+    LLMSettings,
+    LLMModelPricing,
+    BYOLLMBudget,
+    PlatformLLMBudget,
+    UserLLMUsage,
+    LLMUsage,
 )
 
 # ─────────────────────────────────────────────
@@ -425,3 +432,113 @@ class FailedLoginAttemptAdmin(admin.ModelAdmin):
             )
         }),
     )
+
+# ─────────────────────────────────────────────
+# NOTIIFICATIONS ADMIN
+# ─────────────────────────────────────────────
+
+@admin.register(Notification)
+class NotificationAdmin(admin.ModelAdmin):
+
+    list_display = (
+        "id",
+        "recipient",
+        "notification_type",
+        "severity",
+        "is_read",
+        "created_at",
+    )
+
+    list_filter = (
+        "notification_type",
+        "severity",
+        "is_read",
+    )
+
+    search_fields = (
+        "title",
+        "message",
+        "recipient__user__email",
+    )
+
+    ordering = (
+        "-created_at",
+    )
+
+
+@admin.register(LLMSettings)
+class LLMSettingsAdmin(admin.ModelAdmin):
+    list_display = (
+        "billing_mode",
+        "selected_provider",
+        "selected_model",
+        "active_byol_budget",
+        "monthly_budget",
+        "warning_threshold",
+        "hard_limit",
+        "llm_enabled",
+        "updated_at",
+    )
+    readonly_fields = ("updated_at",)
+
+
+@admin.register(LLMModelPricing)
+class LLMModelPricingAdmin(admin.ModelAdmin):
+    list_display = (
+        "provider",
+        "model",
+        "prompt_price_per_1m",
+        "completion_price_per_1m",
+        "is_active",
+        "updated_at",
+    )
+    list_filter = ("provider", "is_active")
+    search_fields = ("provider", "model")
+    readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(BYOLLMBudget)
+class BYOLLMBudgetAdmin(admin.ModelAdmin):
+    list_display = ("provider", "model", "updated_at")
+    readonly_fields = ("created_at", "updated_at")
+
+
+@admin.register(PlatformLLMBudget)
+class PlatformLLMBudgetAdmin(admin.ModelAdmin):
+    list_display = (
+        "year",
+        "month",
+        "current_spend",
+        "warning_notification_sent",
+        "limit_notification_sent",
+    )
+    readonly_fields = ("created_at",)
+
+
+@admin.register(UserLLMUsage)
+class UserLLMUsageAdmin(admin.ModelAdmin):
+    list_display = (
+        "user",
+        "year",
+        "month",
+        "total_tokens",
+        "total_cost",
+        "request_count",
+    )
+    readonly_fields = ("updated_at",)
+
+
+@admin.register(LLMUsage)
+class LLMUsageAdmin(admin.ModelAdmin):
+    list_display = (
+        "created_at",
+        "user",
+        "provider",
+        "model",
+        "agent_name",
+        "total_tokens",
+        "cost",
+        "success",
+    )
+    list_filter = ("provider", "success", "agent_name")
+    readonly_fields = ("created_at",)

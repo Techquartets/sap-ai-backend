@@ -533,6 +533,12 @@ def process_due_schedules():
                 schedule.is_active = False
 
         schedule.save(update_fields=['last_run_at', 'next_run_at', 'is_active', 'updated_at'])
+
+        if failed_count > 0:
+            from sap.services.notification_service import notify_schedule_failed
+            failed_results = [r for r in run_results if r.get('status') == 'FAILED']
+            notify_schedule_failed(schedule, failed_results)
+
         processed.append({
             'scheduleId': schedule.id,
             'results': run_results,

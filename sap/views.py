@@ -167,7 +167,7 @@ def parse_ai_response_artifacts(ai_reply):
             text,
             re.IGNORECASE,
         )
-        return match.group(1).strip() if match else None
+        return match.group(1).strip().lower() if match else None
 
     def _derive_service_filename(content, suffix):
         if not content:
@@ -179,7 +179,7 @@ def parse_ai_response_artifacts(ai_reply):
             re.IGNORECASE,
         )
         if service_match:
-            return f"{service_match.group(1)}.{suffix}"
+            return f"{service_match.group(1).lower()}.{suffix}"
 
         xml_name_match = re.search(
             r'name\s*=\s*"([A-Za-z0-9_]+)"',
@@ -187,7 +187,7 @@ def parse_ai_response_artifacts(ai_reply):
             re.IGNORECASE,
         )
         if xml_name_match:
-            return f"{xml_name_match.group(1)}.{suffix}"
+            return f"{xml_name_match.group(1).lower()}.{suffix}"
 
         binding_match = re.search(
             r"<BINDING_NAME>\s*([A-Za-z0-9_]+)\s*</BINDING_NAME>",
@@ -195,7 +195,7 @@ def parse_ai_response_artifacts(ai_reply):
             re.IGNORECASE,
         )
         if binding_match:
-            return f"{binding_match.group(1)}.{suffix}"
+            return f"{binding_match.group(1).lower()}.{suffix}"
 
         group_match = re.search(
             r"<GROUP_ID>\s*([A-Za-z0-9_]+)\s*</GROUP_ID>",
@@ -203,7 +203,7 @@ def parse_ai_response_artifacts(ai_reply):
             re.IGNORECASE,
         )
         if group_match:
-            return f"{group_match.group(1)}.{suffix}"
+            return f"{group_match.group(1).lower()}.{suffix}"
 
         return None
 
@@ -242,12 +242,12 @@ def parse_ai_response_artifacts(ai_reply):
 
         if "baseinfo" in label.lower():
             artifacts["cdsBaseinfo"] = block["content"]
-            artifacts["cdsBaseinfoFilename"] = label
+            artifacts["cdsBaseinfoFilename"] = label.lower()
             break
 
     if artifacts["cdsBaseinfo"] is None and json_blocks:
         artifacts["cdsBaseinfo"] = json_blocks[0]["content"]
-        artifacts["cdsBaseinfoFilename"] = (json_blocks[0].get("label") or "").strip()
+        artifacts["cdsBaseinfoFilename"] = (json_blocks[0].get("label") or "").strip().lower() or None
 
     # ----------------------------
     # XML Artifacts
@@ -262,27 +262,27 @@ def parse_ai_response_artifacts(ai_reply):
 
         elif "g4ba" in lower:
             artifacts["cdsG4ba"] = block["content"]
-            artifacts["cdsG4baFilename"] = label
+            artifacts["cdsG4baFilename"] = lower
 
         elif "srvd.srvdsrv" in lower or "srvdsrv" in lower:
             artifacts["cdsSrvdSrvdsrv"] = block["content"]
-            artifacts["cdsSrvdSrvdsrvFilename"] = label
+            artifacts["cdsSrvdSrvdsrvFilename"] = lower
 
         elif "srvd.xml" in lower:
             artifacts["cdsSrvd"] = block["content"]
-            artifacts["cdsSrvdFilename"] = label
+            artifacts["cdsSrvdFilename"] = lower
 
         elif "srvb.xml" in lower:
             artifacts["cdsSrvb"] = block["content"]
-            artifacts["cdsSrvbFilename"] = label
+            artifacts["cdsSrvbFilename"] = lower
 
         elif artifacts["cdsXml"] is None and language == "xml":
             artifacts["cdsXml"] = block["content"]
-            artifacts["cdsXmlFilename"] = label
+            artifacts["cdsXmlFilename"] = lower
 
     if artifacts["cdsXml"] is None and xml_blocks:
         artifacts["cdsXml"] = xml_blocks[0]["content"]
-        artifacts["cdsXmlFilename"] = (xml_blocks[0].get("label") or "").strip()
+        artifacts["cdsXmlFilename"] = (xml_blocks[0].get("label") or "").strip().lower() or None
 
     # ----------------------------
     # ABAP CDS
@@ -314,7 +314,7 @@ def parse_ai_response_artifacts(ai_reply):
         )
 
         if match:
-            view_name = match.group(1)
+            view_name = match.group(1).lower()
             artifacts["cdsCodeFilename"] = f"{view_name}.ddls.asddls"
 
             if not artifacts["cdsBaseinfoFilename"]:
@@ -358,6 +358,11 @@ def parse_ai_response_artifacts(ai_reply):
             _find_labeled_filename(ai_reply, r"srvb\.xml")
             or _derive_service_filename(artifacts["cdsSrvb"], "srvb.xml")
         )
+
+    # Ensure all artifact filenames are lowercase for GitHub/disk consistency
+    for key, value in list(artifacts.items()):
+        if key.endswith("Filename") and value:
+            artifacts[key] = value.lower()
 
     print("DEBUG: Extracted artifacts:")
     for k, v in artifacts.items():

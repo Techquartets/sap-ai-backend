@@ -99,13 +99,13 @@ def rules_list(request):
                 cds_srvb=body.get('cdsSrvb') or None,
                 cds_srvb_xml=body.get('cdsSrvbXml') or body.get('cdsSrvb') or None,
                 cds_g4ba=body.get('cdsG4ba') or None,
-                cds_code_filename=body.get("cdsCodeFilename"),
-                cds_baseinfo_filename=body.get("cdsBaseinfoFilename"),
-                cds_xml_filename=body.get("cdsXmlFilename"),
-                cds_g4ba_filename=body.get("cdsG4baFilename"),
-                cds_srvd_filename=body.get("cdsSrvdFilename"),
-                cds_srvd_srvdsrv_filename=body.get("cdsSrvdSrvdsrvFilename"),
-                cds_srvb_filename=body.get("cdsSrvbFilename"),
+                cds_code_filename=(body.get("cdsCodeFilename") or "").lower() or None,
+                cds_baseinfo_filename=(body.get("cdsBaseinfoFilename") or "").lower() or None,
+                cds_xml_filename=(body.get("cdsXmlFilename") or "").lower() or None,
+                cds_g4ba_filename=(body.get("cdsG4baFilename") or "").lower() or None,
+                cds_srvd_filename=(body.get("cdsSrvdFilename") or "").lower() or None,
+                cds_srvd_srvdsrv_filename=(body.get("cdsSrvdSrvdsrvFilename") or "").lower() or None,
+                cds_srvb_filename=(body.get("cdsSrvbFilename") or "").lower() or None,
                 created_by=body.get('createdBy', 'API'),
                 deployed_env=body.get('deployedEnv'),
             )
@@ -186,19 +186,26 @@ def rule_detail(request, rule_id):
             if 'cdsG4ba' in body and body.get('cdsG4ba'):
                 rule.cds_g4ba = body['cdsG4ba']
             if 'cdsCodeFilename' in body:
-                rule.cds_code_filename = body.get('cdsCodeFilename') or None
+                val = body.get('cdsCodeFilename') or None
+                rule.cds_code_filename = val.lower() if val else None
             if 'cdsBaseinfoFilename' in body:
-                rule.cds_baseinfo_filename = body.get('cdsBaseinfoFilename') or None
+                val = body.get('cdsBaseinfoFilename') or None
+                rule.cds_baseinfo_filename = val.lower() if val else None
             if 'cdsXmlFilename' in body:
-                rule.cds_xml_filename = body.get('cdsXmlFilename') or None
+                val = body.get('cdsXmlFilename') or None
+                rule.cds_xml_filename = val.lower() if val else None
             if 'cdsG4baFilename' in body:
-                rule.cds_g4ba_filename = body.get('cdsG4baFilename') or None
+                val = body.get('cdsG4baFilename') or None
+                rule.cds_g4ba_filename = val.lower() if val else None
             if 'cdsSrvdFilename' in body:
-                rule.cds_srvd_filename = body.get('cdsSrvdFilename') or None
+                val = body.get('cdsSrvdFilename') or None
+                rule.cds_srvd_filename = val.lower() if val else None
             if 'cdsSrvdSrvdsrvFilename' in body:
-                rule.cds_srvd_srvdsrv_filename = body.get('cdsSrvdSrvdsrvFilename') or None
+                val = body.get('cdsSrvdSrvdsrvFilename') or None
+                rule.cds_srvd_srvdsrv_filename = val.lower() if val else None
             if 'cdsSrvbFilename' in body:
-                rule.cds_srvb_filename = body.get('cdsSrvbFilename') or None
+                val = body.get('cdsSrvbFilename') or None
+                rule.cds_srvb_filename = val.lower() if val else None
 
             rule.save()
             
@@ -538,26 +545,26 @@ def deploy_rule(request, rule_id):
         # Save any filenames passed in during deploy so all future deploys reuse
         # exactly the same artifact names that came from AI response.
         if "cdsCodeFilename" in body and body.get("cdsCodeFilename"):
-            rule.cds_code_filename = body["cdsCodeFilename"]
-            cds_code_filename = body["cdsCodeFilename"]
+            rule.cds_code_filename = body["cdsCodeFilename"].lower()
+            cds_code_filename = rule.cds_code_filename
         if "cdsBaseinfoFilename" in body and body.get("cdsBaseinfoFilename"):
-            rule.cds_baseinfo_filename = body["cdsBaseinfoFilename"]
-            cds_baseinfo_filename = body["cdsBaseinfoFilename"]
+            rule.cds_baseinfo_filename = body["cdsBaseinfoFilename"].lower()
+            cds_baseinfo_filename = rule.cds_baseinfo_filename
         if "cdsXmlFilename" in body and body.get("cdsXmlFilename"):
-            rule.cds_xml_filename = body["cdsXmlFilename"]
-            cds_xml_filename = body["cdsXmlFilename"]
+            rule.cds_xml_filename = body["cdsXmlFilename"].lower()
+            cds_xml_filename = rule.cds_xml_filename
         if "cdsG4baFilename" in body and body.get("cdsG4baFilename"):
-            rule.cds_g4ba_filename = body["cdsG4baFilename"]
-            cds_g4ba_filename = body["cdsG4baFilename"]
+            rule.cds_g4ba_filename = body["cdsG4baFilename"].lower()
+            cds_g4ba_filename = rule.cds_g4ba_filename
         if "cdsSrvdFilename" in body and body.get("cdsSrvdFilename"):
-            rule.cds_srvd_filename = body["cdsSrvdFilename"]
-            cds_srvd_filename = body["cdsSrvdFilename"]
+            rule.cds_srvd_filename = body["cdsSrvdFilename"].lower()
+            cds_srvd_filename = rule.cds_srvd_filename
         if "cdsSrvdSrvdsrvFilename" in body and body.get("cdsSrvdSrvdsrvFilename"):
-            rule.cds_srvd_srvdsrv_filename = body["cdsSrvdSrvdsrvFilename"]
-            cds_srvd_srvdsrv_filename = body["cdsSrvdSrvdsrvFilename"]
+            rule.cds_srvd_srvdsrv_filename = body["cdsSrvdSrvdsrvFilename"].lower()
+            cds_srvd_srvdsrv_filename = rule.cds_srvd_srvdsrv_filename
         if "cdsSrvbFilename" in body and body.get("cdsSrvbFilename"):
-            rule.cds_srvb_filename = body["cdsSrvbFilename"]
-            cds_srvb_filename = body["cdsSrvbFilename"]
+            rule.cds_srvb_filename = body["cdsSrvbFilename"].lower()
+            cds_srvb_filename = rule.cds_srvb_filename
 
         # ---------------------------------------------------------------------
         # Validations
@@ -586,14 +593,14 @@ def deploy_rule(request, rule_id):
         # ---------------------------------------------------------------------
 
         service_binding_content = cds_srvb or cds_srvb_xml
-        # Fallback to old naming for older rules
-        cds_code_filename = cds_code_filename or f"{view_name.lower()}.ddls.asddls"
-        cds_baseinfo_filename = cds_baseinfo_filename or f"{view_name.lower()}.ddls.baseinfo"
-        cds_xml_filename = cds_xml_filename or f"{view_name.lower()}.ddls.xml"
-        cds_g4ba_filename = cds_g4ba_filename or f"{view_name.lower()}.g4ba.xml"
-        cds_srvd_filename = cds_srvd_filename or f"{view_name.lower()}.srvd.xml"
-        cds_srvd_srvdsrv_filename = cds_srvd_srvdsrv_filename or f"{view_name.lower()}.srvd.srvdsrv"
-        cds_srvb_filename = cds_srvb_filename or f"{view_name.lower()}.srvb.xml"
+        # Fallback to old naming for older rules; always lowercase for GitHub paths
+        cds_code_filename = (cds_code_filename or f"{view_name}.ddls.asddls").lower()
+        cds_baseinfo_filename = (cds_baseinfo_filename or f"{view_name}.ddls.baseinfo").lower()
+        cds_xml_filename = (cds_xml_filename or f"{view_name}.ddls.xml").lower()
+        cds_g4ba_filename = (cds_g4ba_filename or f"{view_name}.g4ba.xml").lower()
+        cds_srvd_filename = (cds_srvd_filename or f"{view_name}.srvd.xml").lower()
+        cds_srvd_srvdsrv_filename = (cds_srvd_srvdsrv_filename or f"{view_name}.srvd.srvdsrv").lower()
+        cds_srvb_filename = (cds_srvb_filename or f"{view_name}.srvb.xml").lower()
         
         files_to_deploy = [
             {

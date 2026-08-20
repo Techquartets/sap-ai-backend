@@ -15,6 +15,14 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from django.utils import timezone
 from .models import DetectedAnomaly, Rule, RuleSimulation
+from .odata_builder import (
+    build_odata_endpoint,
+    build_param_string,
+    extract_odata_records,
+    infer_document_id,
+    infer_secondary_id,
+    pick_field,
+)
 import json
 import time
 from langchain_core.messages import HumanMessage
@@ -106,9 +114,6 @@ def persist_generated_cds_artifacts(cds_code, artifacts, base_dir=None):
     if artifacts.get("cdsXml"):
         files_to_write.append((f"{lower_name}.ddls.xml", artifacts["cdsXml"]))
 
-    if artifacts.get("cdsG4ba"):
-        files_to_write.append((f"{lower_name}.g4ba.xml", artifacts["cdsG4ba"]))
-
     if artifacts.get("cdsSrvdSrvdsrv"):
         files_to_write.append((f"{lower_name}.srvd.srvdsrv", artifacts["cdsSrvdSrvdsrv"]))
 
@@ -141,9 +146,6 @@ def parse_ai_response_artifacts(ai_reply):
 
         "cdsXml": "...",
         "cdsXmlFilename": "...",
-
-        "cdsG4ba": "...",
-        "cdsG4baFilename": "...",
 
         "cdsSrvd": "...",
         "cdsSrvdFilename": "...",
@@ -196,6 +198,32 @@ def parse_ai_response_artifacts(ai_reply):
         )
         if binding_match:
             return f"{binding_match.group(1).lower()}.{suffix}"
+
+        # abapGit LCL_OBJECT_SRVB: <METADATA><NAME>…</NAME>
+        metadata_name_match = re.search(
+            r"<METADATA>\s*<NAME>\s*([A-Za-z0-9_]+)\s*</NAME>",
+            content,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if metadata_name_match:
+            return f"{metadata_name_match.group(1).lower()}.{suffix}"
+
+        # abapGit LCL_OBJECT_SRVD: <SRVD><NAME>…</NAME>
+        srvd_name_match = re.search(
+            r"<SRVD>\s*<NAME>\s*([A-Za-z0-9_]+)\s*</NAME>",
+            content,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if srvd_name_match:
+            return f"{srvd_name_match.group(1).lower()}.{suffix}"
+
+        name_tag_match = re.search(
+            r"<NAME>\s*([A-Za-z0-9_]+)\s*</NAME>",
+            content,
+            re.IGNORECASE,
+        )
+        if name_tag_match:
+            return f"{name_tag_match.group(1).lower()}.{suffix}"
 
         group_match = re.search(
             r"<GROUP_ID>\s*([A-Za-z0-9_]+)\s*</GROUP_ID>",
@@ -259,10 +287,6 @@ def parse_ai_response_artifacts(ai_reply):
 
         if "baseinfo" in lower:
             continue
-
-        elif "g4ba" in lower:
-            artifacts["cdsG4ba"] = block["content"]
-            artifacts["cdsG4baFilename"] = lower
 
         elif "srvd.srvdsrv" in lower or "srvdsrv" in lower:
             artifacts["cdsSrvdSrvdsrv"] = block["content"]
@@ -334,12 +358,6 @@ def parse_ai_response_artifacts(ai_reply):
 
     if not artifacts["cdsXmlFilename"]:
         artifacts["cdsXmlFilename"] = _find_labeled_filename(ai_reply, r"ddls\.xml")
-
-    if not artifacts["cdsG4baFilename"]:
-        artifacts["cdsG4baFilename"] = (
-            _find_labeled_filename(ai_reply, r"g4ba\.xml")
-            or _derive_service_filename(artifacts["cdsG4ba"], "g4ba.xml")
-        )
 
     if not artifacts["cdsSrvdSrvdsrvFilename"]:
         artifacts["cdsSrvdSrvdsrvFilename"] = (
@@ -749,13 +767,11 @@ def rule_agent_api(request):
             )
 
             # Debug logging
-            print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}, cdsG4ba: {bool(artifacts.get('cdsG4ba'))}, cdsSrvd: {bool(artifacts.get('cdsSrvd'))}, cdsSrvdSrvdsrv: {bool(artifacts.get('cdsSrvdSrvdsrv'))}, cdsSrvb: {bool(artifacts.get('cdsSrvb'))}")
+            print(f"DEBUG: Artifacts extracted - cdsCode: {bool(artifacts.get('cdsCode'))}, cdsBaseinfo: {bool(artifacts.get('cdsBaseinfo'))}, cdsXml: {bool(artifacts.get('cdsXml'))}, cdsSrvd: {bool(artifacts.get('cdsSrvd'))}, cdsSrvdSrvdsrv: {bool(artifacts.get('cdsSrvdSrvdsrv'))}, cdsSrvb: {bool(artifacts.get('cdsSrvb'))}")
             if artifacts.get('cdsBaseinfo'):
                 print(f"DEBUG: cdsBaseinfo length: {len(artifacts['cdsBaseinfo'])}")
             if artifacts.get('cdsXml'):
                 print(f"DEBUG: cdsXml length: {len(artifacts['cdsXml'])}")
-            if artifacts.get('cdsG4ba'):
-                print(f"DEBUG: cdsG4ba length: {len(artifacts['cdsG4ba'])}")
             if artifacts.get('cdsSrvd'):
                 print(f"DEBUG: cdsSrvd length: {len(artifacts['cdsSrvd'])}")
             if artifacts.get('cdsSrvdSrvdsrv'):
@@ -788,6 +804,7 @@ def rule_agent_api(request):
                 "cdsXml": artifacts.get("cdsXml") or state.get("cds_xml"),
                 "cdsXmlFilename": artifacts.get("cdsXmlFilename"),
 
+                # .g4ba artifacts are intentionally no longer generated/used.
                 "cdsG4ba": artifacts.get("cdsG4ba"),
                 "cdsG4baFilename": artifacts.get("cdsG4baFilename"),
 
@@ -1059,103 +1076,6 @@ def get_detected_anomalies(request):
         # Helpers
         # --------------------------------------------------
 
-        def get_field(record, possible_fields, default=None):
-            """
-            Return first matching field value from SAP record.
-            """
-            for field in possible_fields:
-                value = record.get(field)
-
-                if value not in [None, "", "null"]:
-                    return value
-
-            return default
-        def build_dynamic_sap_params(request_params):
-            """
-            Build SAP CDS parameter string dynamically.
-
-            Handles:
-            - date
-            - datetime
-            - numeric
-            - string
-            """
-
-            from datetime import datetime
-
-            sap_parts = []
-
-            ignored_keys = [
-                'limit',
-                'rule_id',
-                'sim_id',
-                'persist',
-                '$format',
-                '$top'
-            ]
-
-            for key, value in request_params.items():
-
-                if key in ignored_keys:
-                    continue
-
-                if value is None or value == "":
-                    continue
-
-                value = str(value).strip()
-
-                # -----------------------------------
-                # DATE FORMAT (2026-01-01)
-                # Convert to SAP datetime
-                # -----------------------------------
-
-                try:
-                    parsed_date = datetime.strptime(value, "%Y-%m-%d")
-
-                    sap_datetime = parsed_date.strftime(
-                        "%Y-%m-%dT00:00:00"
-                    )
-
-                    sap_parts.append(
-                        f"{key}=datetime'{sap_datetime}'"
-                    )
-
-                    continue
-
-                except:
-                    pass
-
-                # -----------------------------------
-                # DATETIME FORMAT
-                # -----------------------------------
-
-                if "T" in value and ":" in value:
-
-                    sap_parts.append(
-                        f"{key}=datetime'{value}'"
-                    )
-
-                # -----------------------------------
-                # NUMERIC
-                # -----------------------------------
-
-                elif value.replace(".", "", 1).isdigit():
-
-                    sap_parts.append(
-                        f"{key}={value}"
-                    )
-
-                # -----------------------------------
-                # STRING
-                # -----------------------------------
-
-                else:
-
-                    sap_parts.append(
-                        f"{key}='{value}'"
-                    )
-
-            return ",".join(sap_parts)
         def safe_float(value, default=0):
             try:
                 return float(value)
@@ -1168,10 +1088,11 @@ def get_detected_anomalies(request):
 
         rule_id = request.GET.get('rule_id', '').strip() or None
         sim_id = request.GET.get('sim_id', '').strip() or None
+        endpoint_override = request.GET.get('odata_endpoint', '').strip() or None
 
         # When persist=1/true, detected anomalies are stored in the
-        # DetectedAnomaly table (used by the scheduling flow). Default off so the
-        # live-view flow stays storage-free.
+        # DetectedAnomaly table (used by the scheduling / case-management flow).
+        # Default off so the live-view simulation stays storage-free.
         persist = request.GET.get('persist', '').strip().lower() in ('1', 'true', 'yes')
 
         try:
@@ -1180,28 +1101,58 @@ def get_detected_anomalies(request):
         except:
             limit = 100
 
+        if not rule_id:
+            return JsonResponse({
+                "status": "error",
+                "message": "rule_id is required so the matching OData endpoint can be resolved",
+            }, status=400)
+
+        rule = Rule.objects.filter(id=rule_id).first()
+        if not rule:
+            return JsonResponse({
+                "status": "error",
+                "message": f"Rule '{rule_id}' not found",
+            }, status=404)
+
+        simulation = None
+        if sim_id:
+            simulation = RuleSimulation.objects.filter(sim_id=sim_id).first()
+
         # --------------------------------------------------
-        # SAP Client
+        # SAP Client + dynamic OData V4 endpoint from selected rule
         # --------------------------------------------------
 
         client = SAPClient()
 
-    
-        dyn_param = build_dynamic_sap_params(request.GET)
-        ODATA_ENDPOINT = (
-            # "http://183.82.106.151:8077/sap/opu/odata/sap/"
-            "/sap/opu/odata/sap/ZAI_DUPL_INV1_CDS/"
-            f"ZAI_DUPL_INV1({dyn_param})"
-            "/Set?$format=json"
-        )
-        # Dynamic CDS endpoint
-        # ODATA_ENDPOINT = (
-        #     "/sap/opu/odata/sap/ZAI_DUPL_INV1_CDS/"
-        #     "ZAI_DUPL_INV1("
-        #     "p_budat_from=datetime'2025-01-01T00:00:00',"
-        #     "p_budat_to=datetime'2026-05-15T00:00:00'"
-        #     ")"
-        # )
+        dyn_param = build_param_string(request.GET, rule)
+        try:
+            if endpoint_override:
+                path = endpoint_override if endpoint_override.startswith("/") else f"/{endpoint_override}"
+                if "/odata4/" not in path.lower():
+                    return JsonResponse({
+                        "status": "error",
+                        "message": "Only OData V4 endpoints are supported (/sap/opu/odata4/...)",
+                        "ruleId": rule_id,
+                        "ruleName": rule.name,
+                    }, status=400)
+                odata_meta = {
+                    "endpoint": path,
+                    "version": "v4",
+                    "ddl_name": rule.name,
+                    "service_binding": "",
+                    "service_definition": "",
+                }
+            else:
+                odata_meta = build_odata_endpoint(rule, dyn_param)
+        except ValueError as exc:
+            return JsonResponse({
+                "status": "error",
+                "message": str(exc),
+                "ruleId": rule_id,
+                "ruleName": rule.name,
+            }, status=400)
+
+        ODATA_ENDPOINT = odata_meta["endpoint"]
 
         odata_params = {
             '$format': 'json',
@@ -1217,7 +1168,7 @@ def get_detected_anomalies(request):
             params=odata_params
         )
 
-        odata_records = odata_results.get('d', {}).get('results', [])
+        odata_records = extract_odata_records(odata_results)
 
         # --------------------------------------------------
         # Stats
@@ -1230,19 +1181,9 @@ def get_detected_anomalies(request):
 
         anomalies_data = []
         debug_info = []
-
-        # --------------------------------------------------
-        # Optional Relations (only needed when persisting)
-        # --------------------------------------------------
-
-        rule = None
-        simulation = None
-
-        if persist:
-            if rule_id:
-                rule = Rule.objects.filter(id=rule_id).first()
-            if sim_id:
-                simulation = RuleSimulation.objects.filter(sim_id=sim_id).first()
+        debug_info.append(
+            f"OData {odata_meta.get('version')} {ODATA_ENDPOINT}"
+        )
 
         # --------------------------------------------------
         # Process SAP Records
@@ -1256,37 +1197,14 @@ def get_detected_anomalies(request):
                 # Dynamic Invoice Detection
                 # ------------------------------------------
 
-                original_invoice = get_field(record, [
-                    'OriginalInvoiceDoc',
-                    'InvoiceDocNumber',
-                    'AccountingDocument',
-                    'DocumentNumber',
-                    'InvoiceNumber'
-                ])
+                original_invoice = infer_document_id(record)
 
-                # Dynamic duplicate detection
-                duplicate_invoice = get_field(record, [
-                    'DuplicateInvoiceDoc',
-                    'DuplicateDocument',
-                    'ReferenceInvoice'
-                ])
-
-                duplicate_count = int(
-                    get_field(record, [
-                        'DuplicateCount',
-                        'DuplicateInvoices'
-                    ], 0)
-                )
-
-                # Synthesize duplicate doc when OData omits it (common for
-                # ZAI_DUPL_INV1 — rows are duplicate hits via self-join)
-                if not duplicate_invoice and original_invoice:
-                    duplicate_invoice = f"{original_invoice}-DUP"
+                duplicate_invoice = infer_secondary_id(record, original_invoice)
 
                 if not original_invoice:
                     skipped_count += 1
                     debug_info.append(
-                        f"Skipped record {index}: Invoice not found"
+                        f"Skipped record {index}: document id not found"
                     )
                     continue
 
@@ -1294,17 +1212,20 @@ def get_detected_anomalies(request):
                 # Dynamic Vendor
                 # ------------------------------------------
 
-                vendor = get_field(record, [
+                vendor = pick_field(record, [
                     'Vendor',
                     'VendorCode',
                     'Supplier',
-                    'BusinessPartner'
+                    'BusinessPartner',
+                    'lifnr',
                 ], '')
 
-                vendor_name = get_field(record, [
+                vendor_name = pick_field(record, [
                     'VendorName',
                     'SupplierName',
-                    'BusinessPartnerName'
+                    'BusinessPartnerName',
+                    'CreatedBy',
+                    'ReleasedBy',
                 ], 'Unknown')
 
                 # ------------------------------------------
@@ -1312,28 +1233,32 @@ def get_detected_anomalies(request):
                 # ------------------------------------------
 
                 amount = safe_float(
-                    get_field(record, [
+                    pick_field(record, [
                         'Amount',
                         'InvoiceAmount',
                         'DocumentAmount',
-                        'NetAmount'
+                        'NetAmount',
+                        'NetValue',
                     ], 0)
                 )
 
-                currency = get_field(record, [
+                currency = pick_field(record, [
                     'Currency',
-                    'DocumentCurrency'
+                    'DocumentCurrency',
+                    'waers',
                 ], 'INR')
 
                 # ------------------------------------------
                 # Dynamic Dates
                 # ------------------------------------------
 
-                document_date = get_field(record, [
+                document_date = pick_field(record, [
                     'OriginalDocumentDate',
                     'DocumentDate',
                     'PostingDate',
-                    'InvoiceCreationDate'
+                    'InvoiceCreationDate',
+                    'PODate',
+                    'ReleaseDate',
                 ])
 
                 detected_at = (
@@ -1345,17 +1270,29 @@ def get_detected_anomalies(request):
                 # Risk Score
                 # ------------------------------------------
 
-                risk_score = calculate_duplicate_invoice_risk(
-                    amount=amount,
-                    vendor=vendor,
-                    original_doc=original_invoice,
-                    duplicate_doc=duplicate_invoice,
-                    original_status=record.get('OriginalStatus'),
-                    duplicate_status=record.get('DuplicateStatus'),
-                    original_date=document_date,
-                    duplicate_date=document_date,
-                    record=record
-                )
+                looks_like_duplicate = bool(pick_field(record, [
+                    'OriginalInvoiceDoc',
+                    'DuplicateInvoiceDoc',
+                    'DuplicateCount',
+                ]))
+                if looks_like_duplicate:
+                    risk_score = calculate_duplicate_invoice_risk(
+                        amount=amount,
+                        vendor=vendor,
+                        original_doc=original_invoice,
+                        duplicate_doc=duplicate_invoice,
+                        original_status=record.get('OriginalStatus'),
+                        duplicate_status=record.get('DuplicateStatus'),
+                        original_date=document_date,
+                        duplicate_date=document_date,
+                        record=record
+                    )
+                else:
+                    risk_score = calculate_risk_score(
+                        amount,
+                        pick_field(record, ['ChangeType', 'ReleaseTCode'], ''),
+                        record,
+                    )
 
                 risk_level = (
                     'CRITICAL' if risk_score >= 90 else
@@ -1393,7 +1330,7 @@ def get_detected_anomalies(request):
                                 'currency': currency,
                                 'risk_score': risk_score,
                                 'risk_level': risk_level,
-                                'sap_module': 'FI',
+                                'sap_module': rule.module or 'FI',
                                 'rule': rule,
                                 'simulation': simulation,
                                 'detected_at': detected_at,
@@ -1412,7 +1349,7 @@ def get_detected_anomalies(request):
                         anomaly.currency = currency
                         anomaly.risk_score = risk_score
                         anomaly.risk_level = risk_level
-                        anomaly.sap_module = 'FI'
+                        anomaly.sap_module = rule.module or 'FI'
                         anomaly.rule = rule
                         anomaly.simulation = simulation
                         anomaly.detected_at = detected_at
@@ -1451,13 +1388,14 @@ def get_detected_anomalies(request):
                         },
                         'riskScore': risk_score,
                         'riskLevel': risk_level,
-                        'sapModule': 'FI',
+                        'sapModule': rule.module or 'FI',
                         'detectedAt': (
                             detected_at.isoformat()
                             if hasattr(detected_at, 'isoformat')
                             else str(detected_at)
                         ),
                         'ruleId': rule_id,
+                        'ruleName': rule.name,
                         'simId': sim_id,
                         'reviewed': False,
                         'reviewedBy': None,
@@ -1502,6 +1440,17 @@ def get_detected_anomalies(request):
 
             "anomalies": anomalies_data,
 
+            "ruleId": rule_id,
+            "ruleName": rule.name,
+            "odata": {
+                "endpoint": ODATA_ENDPOINT,
+                "version": odata_meta.get("version"),
+                "ddlName": odata_meta.get("ddl_name"),
+                "serviceBinding": odata_meta.get("service_binding"),
+                "serviceDefinition": odata_meta.get("service_definition"),
+                "parameters": dyn_param,
+            },
+
             "storage_status": {
                 "stored_in_database": persist,
                 "note": (
@@ -1528,7 +1477,9 @@ def get_detected_anomalies(request):
         return JsonResponse({
             "status": "error",
             "message": str(e),
-            "type": "sap_connection_error"
+            "type": "sap_connection_error",
+            "odataEndpoint": locals().get("ODATA_ENDPOINT"),
+            "ruleId": locals().get("rule_id"),
         }, status=503)
 
     except Exception as e:
@@ -1675,15 +1626,9 @@ def list_detected_anomalies(request):
         # Build query filter
         filters = {}
         if rule_id:
-            try:
-                filters['rule_id'] = int(rule_id)
-            except:
-                pass
+            filters['rule_id'] = rule_id
         if sim_id:
-            try:
-                filters['simulation_id'] = int(sim_id)
-            except:
-                pass
+            filters['simulation__sim_id'] = sim_id
         if risk_level and risk_level in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']:
             filters['risk_level'] = risk_level
         
@@ -1711,6 +1656,8 @@ def list_detected_anomalies(request):
                     'riskScore': a.risk_score,
                     'riskLevel': a.risk_level,
                     'sapModule': a.sap_module,
+                    'ruleId': a.rule_id,
+                    'ruleName': a.rule.name if a.rule_id else None,
                     'detectedAt': a.detected_at.isoformat() if a.detected_at else None,
                     'createdAt': a.created_at.isoformat() if a.created_at else None,
                 })

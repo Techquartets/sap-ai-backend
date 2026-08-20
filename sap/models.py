@@ -446,6 +446,7 @@ class DetectedAnomaly(models.Model):
             'sapModule': self.sap_module,
             'detectedAt': self.detected_at.isoformat(),
             'ruleId': self.rule.id if self.rule else None,
+            'ruleName': self.rule.name if self.rule else None,
             'simId': self.simulation.sim_id if self.simulation else None,
             'assignee': self.assignee or 'Unassigned',
             'caseStatus': self.case_status,

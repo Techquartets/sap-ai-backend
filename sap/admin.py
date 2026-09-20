@@ -2,6 +2,7 @@ from django.contrib import admin
 from .models import (
     Rule,
     RuleSimulation,
+    RuleSchedule,
     Transaction,
     MonitoringSession,
     RuleExecution,
@@ -344,3 +345,19 @@ class RuleSimulationAdmin(admin.ModelAdmin):
     readonly_fields = (
         "run_at",
     )
+
+
+@admin.register(RuleSchedule)
+class RuleScheduleAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "rule",
+        "schedule_type",
+        "run_at",
+        "environment",
+        "status",
+        "created_at",
+    )
+    list_filter = ("status", "schedule_type", "environment")
+    search_fields = ("rule__id", "rule__name")
+    readonly_fields = ("created_at", "updated_at", "started_at", "finished_at")

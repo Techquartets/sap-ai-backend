@@ -1258,7 +1258,7 @@ def generate_test_data(request):
             os.path.dirname(__file__),
             '..',
             '..',
-            'sap-ai-agent',
+            'AI-Powered-Smart-Screener',
             'generate_test_data_agent',
         )
     )

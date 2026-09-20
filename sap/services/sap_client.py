@@ -13,7 +13,7 @@ class SAPClient:
             settings.SAP_CONFIG["PASSWORD"],
         )
         self.verify = settings.SAP_CONFIG["VERIFY_SSL"]
-        self.timeout = 30
+        self.timeout = 60
 
     def get(self, endpoint, params=None):
         url = f"{self.base_url}{endpoint}"
@@ -23,6 +23,7 @@ class SAPClient:
                 url,
                 auth=self.auth,
                 params=params,
+                headers={"Accept": "application/json"},
                 verify=self.verify,
                 timeout=self.timeout
             )

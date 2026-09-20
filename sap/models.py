@@ -458,3 +458,67 @@ class DetectedAnomaly(models.Model):
             'notes': self.notes,
             'raw': self.odata_source,
         }
+
+
+class RuleSchedule(models.Model):
+    """One-time (and future recurring) scheduled OData detection runs."""
+
+    TYPE_CHOICES = [
+        ('ONE_TIME', 'One-Time'),
+        ('RECURRING', 'Recurring'),
+    ]
+    STATUS_CHOICES = [
+        ('PENDING', 'Pending'),
+        ('RUNNING', 'Running'),
+        ('COMPLETED', 'Completed'),
+        ('FAILED', 'Failed'),
+        ('CANCELLED', 'Cancelled'),
+    ]
+
+    rule = models.ForeignKey(
+        Rule,
+        on_delete=models.CASCADE,
+        related_name='schedules',
+    )
+    schedule_type = models.CharField(max_length=20, choices=TYPE_CHOICES, default='ONE_TIME')
+    run_at = models.DateTimeField(help_text='When this one-time schedule should fire')
+    environment = models.CharField(max_length=100)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
+    params = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='CDS / dynamic OData query params',
+    )
+    result_summary = models.JSONField(default=dict, blank=True)
+    error_message = models.TextField(blank=True, default='')
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-run_at']
+        indexes = [
+            models.Index(fields=['status', 'run_at']),
+            models.Index(fields=['rule', '-run_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.rule_id} {self.schedule_type} @ {self.run_at} ({self.status})"
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'ruleId': self.rule_id,
+            'ruleName': self.rule.name if self.rule_id else None,
+            'scheduleType': self.schedule_type,
+            'runAt': self.run_at.isoformat() if self.run_at else None,
+            'environment': self.environment,
+            'status': self.status,
+            'params': self.params or {},
+            'resultSummary': self.result_summary or {},
+            'errorMessage': self.error_message or '',
+            'startedAt': self.started_at.isoformat() if self.started_at else None,
+            'finishedAt': self.finished_at.isoformat() if self.finished_at else None,
+            'createdAt': self.created_at.isoformat() if self.created_at else None,
+        }

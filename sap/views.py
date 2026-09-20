@@ -23,6 +23,10 @@ from .odata_builder import (
     infer_secondary_id,
     pick_field,
 )
+from .services.anomaly_detection import (
+    AnomalyDetectionError,
+    run_rule_odata_detection,
+)
 import json
 import time
 from langchain_core.messages import HumanMessage
@@ -1059,436 +1063,53 @@ def parse_sap_date(date_str):
 def get_detected_anomalies(request):
     """
     Dynamic SAP OData anomaly ingestion endpoint.
-
-    Features:
-    - Dynamically detects SAP fields
-    - Works across multiple CDS views
-    - Stores anomalies in DB
-    - Handles duplicate invoice CDS generically
+    Delegates to run_rule_odata_detection (shared with scheduled runs).
     """
-
     import requests
     import traceback
 
+    rule_id = request.GET.get("rule_id", "").strip() or None
+    sim_id = request.GET.get("sim_id", "").strip() or None
+    endpoint_override = request.GET.get("odata_endpoint", "").strip() or None
+    persist = request.GET.get("persist", "").strip().lower() in ("1", "true", "yes")
+
     try:
+        limit = int(request.GET.get("limit", 100))
+    except Exception:
+        limit = 100
 
-        # --------------------------------------------------
-        # Helpers
-        # --------------------------------------------------
-
-        def safe_float(value, default=0):
-            try:
-                return float(value)
-            except:
-                return default
-
-        # --------------------------------------------------
-        # Query Params
-        # --------------------------------------------------
-
-        rule_id = request.GET.get('rule_id', '').strip() or None
-        sim_id = request.GET.get('sim_id', '').strip() or None
-        endpoint_override = request.GET.get('odata_endpoint', '').strip() or None
-
-        # When persist=1/true, detected anomalies are stored in the
-        # DetectedAnomaly table (used by the scheduling / case-management flow).
-        # Default off so the live-view simulation stays storage-free.
-        persist = request.GET.get('persist', '').strip().lower() in ('1', 'true', 'yes')
-
-        try:
-            limit = int(request.GET.get('limit', 100))
-            limit = min(max(limit, 1), 1000)
-        except:
-            limit = 100
-
-        if not rule_id:
-            return JsonResponse({
-                "status": "error",
-                "message": "rule_id is required so the matching OData endpoint can be resolved",
-            }, status=400)
-
-        rule = Rule.objects.filter(id=rule_id).first()
-        if not rule:
-            return JsonResponse({
-                "status": "error",
-                "message": f"Rule '{rule_id}' not found",
-            }, status=404)
-
-        simulation = None
-        if sim_id:
-            simulation = RuleSimulation.objects.filter(sim_id=sim_id).first()
-
-        # --------------------------------------------------
-        # SAP Client + dynamic OData V4 endpoint from selected rule
-        # --------------------------------------------------
-
-        client = SAPClient()
-
-        dyn_param = build_param_string(request.GET, rule)
-        try:
-            if endpoint_override:
-                path = endpoint_override if endpoint_override.startswith("/") else f"/{endpoint_override}"
-                if "/odata4/" not in path.lower():
-                    return JsonResponse({
-                        "status": "error",
-                        "message": "Only OData V4 endpoints are supported (/sap/opu/odata4/...)",
-                        "ruleId": rule_id,
-                        "ruleName": rule.name,
-                    }, status=400)
-                odata_meta = {
-                    "endpoint": path,
-                    "version": "v4",
-                    "ddl_name": rule.name,
-                    "service_binding": "",
-                    "service_definition": "",
-                }
-            else:
-                odata_meta = build_odata_endpoint(rule, dyn_param)
-        except ValueError as exc:
-            return JsonResponse({
-                "status": "error",
-                "message": str(exc),
-                "ruleId": rule_id,
-                "ruleName": rule.name,
-            }, status=400)
-
-        ODATA_ENDPOINT = odata_meta["endpoint"]
-
-        odata_params = {
-            '$format': 'json',
-            '$top': limit
-        }
-
-        # --------------------------------------------------
-        # Fetch SAP Data
-        # --------------------------------------------------
-
-        odata_results = client.get(
-            ODATA_ENDPOINT,
-            params=odata_params
+    try:
+        result = run_rule_odata_detection(
+            rule_id,
+            request.GET,
+            persist=persist,
+            sim_id=sim_id,
+            endpoint_override=endpoint_override,
+            limit=limit,
         )
-
-        odata_records = extract_odata_records(odata_results)
-
-        # --------------------------------------------------
-        # Stats
-        # --------------------------------------------------
-
-        created_count = 0
-        updated_count = 0
-        skipped_count = 0
-        error_count = 0
-
-        anomalies_data = []
-        debug_info = []
-        debug_info.append(
-            f"OData {odata_meta.get('version')} {ODATA_ENDPOINT}"
-        )
-
-        # --------------------------------------------------
-        # Process SAP Records
-        # --------------------------------------------------
-
-        for index, record in enumerate(odata_records):
-
-            try:
-
-                # ------------------------------------------
-                # Dynamic Invoice Detection
-                # ------------------------------------------
-
-                original_invoice = infer_document_id(record)
-
-                duplicate_invoice = infer_secondary_id(record, original_invoice)
-
-                if not original_invoice:
-                    skipped_count += 1
-                    debug_info.append(
-                        f"Skipped record {index}: document id not found"
-                    )
-                    continue
-
-                # ------------------------------------------
-                # Dynamic Vendor
-                # ------------------------------------------
-
-                vendor = pick_field(record, [
-                    'Vendor',
-                    'VendorCode',
-                    'Supplier',
-                    'BusinessPartner',
-                    'lifnr',
-                ], '')
-
-                vendor_name = pick_field(record, [
-                    'VendorName',
-                    'SupplierName',
-                    'BusinessPartnerName',
-                    'CreatedBy',
-                    'ReleasedBy',
-                ], 'Unknown')
-
-                # ------------------------------------------
-                # Dynamic Amount
-                # ------------------------------------------
-
-                amount = safe_float(
-                    pick_field(record, [
-                        'Amount',
-                        'InvoiceAmount',
-                        'DocumentAmount',
-                        'NetAmount',
-                        'NetValue',
-                    ], 0)
-                )
-
-                currency = pick_field(record, [
-                    'Currency',
-                    'DocumentCurrency',
-                    'waers',
-                ], 'INR')
-
-                # ------------------------------------------
-                # Dynamic Dates
-                # ------------------------------------------
-
-                document_date = pick_field(record, [
-                    'OriginalDocumentDate',
-                    'DocumentDate',
-                    'PostingDate',
-                    'InvoiceCreationDate',
-                    'PODate',
-                    'ReleaseDate',
-                ])
-
-                detected_at = (
-                    parse_sap_date(document_date)
-                    or datetime.now()
-                )
-
-                # ------------------------------------------
-                # Risk Score
-                # ------------------------------------------
-
-                looks_like_duplicate = bool(pick_field(record, [
-                    'OriginalInvoiceDoc',
-                    'DuplicateInvoiceDoc',
-                    'DuplicateCount',
-                ]))
-                if looks_like_duplicate:
-                    risk_score = calculate_duplicate_invoice_risk(
-                        amount=amount,
-                        vendor=vendor,
-                        original_doc=original_invoice,
-                        duplicate_doc=duplicate_invoice,
-                        original_status=record.get('OriginalStatus'),
-                        duplicate_status=record.get('DuplicateStatus'),
-                        original_date=document_date,
-                        duplicate_date=document_date,
-                        record=record
-                    )
-                else:
-                    risk_score = calculate_risk_score(
-                        amount,
-                        pick_field(record, ['ChangeType', 'ReleaseTCode'], ''),
-                        record,
-                    )
-
-                risk_level = (
-                    'CRITICAL' if risk_score >= 90 else
-                    'HIGH' if risk_score >= 75 else
-                    'MEDIUM' if risk_score >= 50 else
-                    'LOW'
-                )
-
-                # ------------------------------------------
-                # Transaction ID
-                # ------------------------------------------
-
-                transaction_id = (
-                    f"TXN-{original_invoice}-{duplicate_invoice}"
-                )
-
-                # ------------------------------------------
-                # Persist to DB (scheduling flow) OR build
-                # in-memory dict for display only (live view)
-                # ------------------------------------------
-
-                if persist:
-
-                    anomaly, created = (
-                        DetectedAnomaly.objects.get_or_create(
-                            original_invoice_doc=original_invoice,
-                            duplicate_invoice_doc=duplicate_invoice,
-                            defaults={
-                                'case_id': '',
-                                'transaction_id': transaction_id,
-                                'document_id': original_invoice,
-                                'vendor_name': vendor_name,
-                                'vendor_code': vendor,
-                                'amount': amount,
-                                'currency': currency,
-                                'risk_score': risk_score,
-                                'risk_level': risk_level,
-                                'sap_module': rule.module or 'FI',
-                                'rule': rule,
-                                'simulation': simulation,
-                                'detected_at': detected_at,
-                                'odata_source': record
-                            }
-                        )
-                    )
-
-                    if not created:
-
-                        anomaly.transaction_id = transaction_id
-                        anomaly.document_id = original_invoice
-                        anomaly.vendor_name = vendor_name
-                        anomaly.vendor_code = vendor
-                        anomaly.amount = amount
-                        anomaly.currency = currency
-                        anomaly.risk_score = risk_score
-                        anomaly.risk_level = risk_level
-                        anomaly.sap_module = rule.module or 'FI'
-                        anomaly.rule = rule
-                        anomaly.simulation = simulation
-                        anomaly.detected_at = detected_at
-                        anomaly.odata_source = record
-                        anomaly.updated_at = datetime.now()
-
-                        anomaly.save()
-
-                        updated_count += 1
-
-                        debug_info.append(f"Updated: {anomaly.case_id}")
-
-                    else:
-
-                        created_count += 1
-
-                        debug_info.append(f"Created: {anomaly.case_id}")
-
-                    anomaly.refresh_from_db()
-                    anomalies_data.append(anomaly.to_dict())
-
-                else:
-
-                    anomalies_data.append({
-                        'id': index + 1,
-                        'caseId': f"C-{index + 1:04d}",
-                        'transactionId': transaction_id,
-                        'document': original_invoice,
-                        'duplicateDocument': duplicate_invoice or '',
-                        'duplicate_invoice_doc': duplicate_invoice or '',
-                        'vendor': vendor_name,
-                        'vendorCode': vendor,
-                        'amount': {
-                            'value': float(amount),
-                            'currency': currency,
-                        },
-                        'riskScore': risk_score,
-                        'riskLevel': risk_level,
-                        'sapModule': rule.module or 'FI',
-                        'detectedAt': (
-                            detected_at.isoformat()
-                            if hasattr(detected_at, 'isoformat')
-                            else str(detected_at)
-                        ),
-                        'ruleId': rule_id,
-                        'ruleName': rule.name,
-                        'simId': sim_id,
-                        'reviewed': False,
-                        'reviewedBy': None,
-                        'reviewedAt': None,
-                        'notes': None,
-                        'raw': record,
-                    })
-
-            except Exception as e:
-
-                error_count += 1
-
-                debug_info.append(
-                    f"Error record {index}: {str(e)}"
-                )
-
-                traceback.print_exc()
-
-        # --------------------------------------------------
-        # Final Response
-        # --------------------------------------------------
-
-        return JsonResponse({
-
-            "status": "success",
-
-            "message": (
-                f"Processed {len(odata_records)} SAP records"
-            ),
-
-            "count": len(anomalies_data),
-
-            "created": created_count,
-
-            "updated": updated_count,
-
-            "skipped": skipped_count,
-
-            "errors": error_count,
-
-            "total_records": len(odata_records),
-
-            "anomalies": anomalies_data,
-
-            "ruleId": rule_id,
-            "ruleName": rule.name,
-            "odata": {
-                "endpoint": ODATA_ENDPOINT,
-                "version": odata_meta.get("version"),
-                "ddlName": odata_meta.get("ddl_name"),
-                "serviceBinding": odata_meta.get("service_binding"),
-                "serviceDefinition": odata_meta.get("service_definition"),
-                "parameters": dyn_param,
-            },
-
-            "storage_status": {
-                "stored_in_database": persist,
-                "note": (
-                    "Stored in sap_detectedanomaly"
-                    if persist
-                    else "Display only; pass persist=1 to store"
-                ),
-                "created_new": created_count,
-                "updated_existing": updated_count,
-                "total_processed": len(anomalies_data)
-            },
-
-            "sample_fields": (
-                list(odata_records[0].keys())
-                if odata_records else []
-            ),
-
-            "debug": debug_info[:20]
-
-        })
-
+        return JsonResponse(result)
+    except AnomalyDetectionError as exc:
+        body = {"status": "error", "message": exc.message, **exc.extra}
+        return JsonResponse(body, status=exc.status)
     except requests.exceptions.RequestException as e:
-
-        return JsonResponse({
-            "status": "error",
-            "message": str(e),
-            "type": "sap_connection_error",
-            "odataEndpoint": locals().get("ODATA_ENDPOINT"),
-            "ruleId": locals().get("rule_id"),
-        }, status=503)
-
+        return JsonResponse(
+            {
+                "status": "error",
+                "message": str(e),
+                "type": "sap_connection_error",
+                "ruleId": rule_id,
+            },
+            status=503,
+        )
     except Exception as e:
-
-        return JsonResponse({
-            "status": "error",
-            "message": str(e),
-            "trace": traceback.format_exc()
-        }, status=500)
+        return JsonResponse(
+            {
+                "status": "error",
+                "message": str(e),
+                "trace": traceback.format_exc(),
+            },
+            status=500,
+        )
 
         
 def calculate_risk_score(amount, change_type, record):

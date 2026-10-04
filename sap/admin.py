@@ -2,11 +2,14 @@ from django.contrib import admin
 from .models import (
     Rule,
     RuleSimulation,
+    RuleSchedule,
     Transaction,
     MonitoringSession,
     RuleExecution,
     Alert,
     DetectedAnomaly,
+    SecurityUser,
+    FailedLoginAttempt,
 )
 
 # ─────────────────────────────────────────────
@@ -124,9 +127,22 @@ class RuleAdmin(admin.ModelAdmin):
         "risk",
         "version",
         "deployed_env",
+        "cds_code_filename",
     )
 
-    search_fields = ("id", "name", "cds_code")
+    search_fields = (
+        "id",
+        "name",
+        "rule_name",
+        "cds_code",
+        "cds_code_filename",
+        "cds_baseinfo_filename",
+        "cds_xml_filename",
+        "cds_g4ba_filename",
+        "cds_srvd_filename",
+        "cds_srvd_srvdsrv_filename",
+        "cds_srvb_filename",
+    )
 
     list_filter = (
         "status",
@@ -139,7 +155,7 @@ class RuleAdmin(admin.ModelAdmin):
 
     fieldsets = (
         ("Rule Info", {
-            "fields": ("id", "name", "description", "origin")
+            "fields": ("id", "name", "rule_name", "description", "origin")
         }),
         ("Lifecycle & Status", {
             "fields": ("status", "lifecycle", "version")
@@ -147,15 +163,39 @@ class RuleAdmin(admin.ModelAdmin):
         ("Module & Risk", {
             "fields": ("module", "risk")
         }),
-        ("🧠 Rule Definition (CDS)", {
-            "fields": ("cds_code", "cds_baseinfo", "cds_xml"),
-            "description": "SAP CDS rule logic"
+        ("Generated Artifacts — Filenames", {
+            "fields": (
+                "cds_code_filename",
+                "cds_baseinfo_filename",
+                "cds_xml_filename",
+                "cds_g4ba_filename",
+                "cds_srvd_filename",
+                "cds_srvd_srvdsrv_filename",
+                "cds_srvb_filename",
+            ),
+            "description": "Filenames used when persisting / deploying generated CDS artifacts",
+        }),
+        ("Generated Artifacts — Content", {
+            "fields": (
+                "cds_code",
+                "cds_baseinfo",
+                "cds_xml",
+                "cds_g4ba",
+                "cds_srvd",
+                "cds_srvd_srvdsrv",
+                "cds_srvb",
+                "cds_srvb_xml",
+            ),
+            "description": (
+                "Full generated SAP artifacts: DDLS (.asddls), baseinfo, DDLS XML, "
+                "G4BA, service definition (.srvd / .srvdsrv), and service binding (.srvb)"
+            ),
         }),
         ("Thresholds", {
             "fields": ("thresholds", "dynamic_parameters")
         }),
         ("Deployment", {
-            "fields": ("deployed_env", "activated_at")
+            "fields": ("deployed_env", "activated_at", "rule_id")
         }),
         ("System Info", {
             "fields": ("created_by", "created_date", "updated_date")
@@ -307,3 +347,32 @@ class RuleSimulationAdmin(admin.ModelAdmin):
     readonly_fields = (
         "run_at",
     )
+
+
+@admin.register(RuleSchedule)
+class RuleScheduleAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "rule",
+        "schedule_type",
+        "run_at",
+        "environment",
+        "status",
+        "created_at",
+    )
+    list_filter = ("status", "schedule_type", "environment")
+    search_fields = ("rule__id", "rule__name")
+    readonly_fields = ("created_at", "updated_at", "started_at", "finished_at")
+
+
+@admin.register(SecurityUser)
+class SecurityUserAdmin(admin.ModelAdmin):
+    list_display = ("id", "user", "role", "status", "is_locked", "ip_address")
+    list_filter = ("role", "status", "is_locked")
+    search_fields = ("user__email", "user__first_name")
+
+
+@admin.register(FailedLoginAttempt)
+class FailedLoginAttemptAdmin(admin.ModelAdmin):
+    list_display = ("id", "email", "ip_address", "attempts", "blocked", "last_attempt")
+    list_filter = ("blocked",)

@@ -1,7 +1,7 @@
 from django.urls import path
 from .views import (
-    test_sap_connection, 
-    sap_api, 
+    test_sap_connection,
+    sap_api,
     rule_agent_api,
     realtime_sap_stream,
     sap_realtime_data,
@@ -12,7 +12,7 @@ from .views import (
     complete_fraud_detection_flow,
     get_detected_anomalies,
     list_detected_anomalies,
-    case_detail
+    case_detail,
 )
 from .rule_views import (
     rules_list,
@@ -22,6 +22,25 @@ from .rule_views import (
     deploy_rule,
     rule_statistics,
     generate_test_data,
+)
+from .schedule_views import (
+    schedules_list,
+    cancel_schedule,
+    run_due_schedules_api,
+)
+from .security_views import (
+    login_api,
+    logout_api,
+    get_security_stats,
+    get_security_users,
+    create_security_user,
+    delete_security_user,
+    toggle_user_lock,
+    get_failed_logins,
+    create_failed_login,
+    toggle_failed_login_block,
+    delete_failed_login,
+    update_security_user,
 )
 
 urlpatterns = [
@@ -35,16 +54,32 @@ urlpatterns = [
     path("realtime/data/", sap_realtime_data),
     path("realtime/start/", start_realtime_monitoring),
     path("realtime/stop/", stop_realtime_monitoring),
-    path("anomalies/detected/", get_detected_anomalies, name='get_detected_anomalies'),
-    path("anomalies/list/", list_detected_anomalies, name='list_detected_anomalies'),
-    path("cases/<str:case_id>/", case_detail, name='case_detail'),
-    
+    path("anomalies/detected/", get_detected_anomalies, name="get_detected_anomalies"),
+    path("anomalies/list/", list_detected_anomalies, name="list_detected_anomalies"),
+    path("cases/<str:case_id>/", case_detail, name="case_detail"),
     # Rule CRUD endpoints
-    path("rules/", rules_list, name='rules_list'),
-    path("rules/<str:rule_id>/", rule_detail, name='rule_detail'),
-    path("rules/<str:rule_id>/simulate/", run_simulation, name='run_simulation'),
-    path("rules/<str:rule_id>/activate/", activate_rule, name='activate_rule'),
-    path("rules/<str:rule_id>/deploy/", deploy_rule, name='deploy_rule'),
-    path("rules/statistics/", rule_statistics, name='rule_statistics'),
-    path("generate-test-data/", generate_test_data, name='generate_test_data'),
+    path("rules/", rules_list, name="rules_list"),
+    path("rules/<str:rule_id>/", rule_detail, name="rule_detail"),
+    path("rules/<str:rule_id>/simulate/", run_simulation, name="run_simulation"),
+    path("rules/<str:rule_id>/activate/", activate_rule, name="activate_rule"),
+    path("rules/<str:rule_id>/deploy/", deploy_rule, name="deploy_rule"),
+    path("rules/statistics/", rule_statistics, name="rule_statistics"),
+    path("generate-test-data/", generate_test_data, name="generate_test_data"),
+    # One-time / future schedules
+    path("schedules/", schedules_list, name="schedules_list"),
+    path("schedules/run-due/", run_due_schedules_api, name="run_due_schedules"),
+    path("schedules/<int:schedule_id>/cancel/", cancel_schedule, name="cancel_schedule"),
+    # Security authentication APIs
+    path("security/login/", login_api, name="login_api"),
+    path("security/logout/", logout_api, name="logout_api"),
+    path("security/stats/", get_security_stats, name="get_security_stats"),
+    path("security/users/", get_security_users, name="get_security_users"),
+    path("security/users/create/", create_security_user, name="create_security_user"),
+    path("security/users/<int:user_id>/delete/", delete_security_user, name="delete_security_user"),
+    path("security/users/<int:user_id>/toggle-lock/", toggle_user_lock, name="toggle_user_lock"),
+    path("security/users/<int:user_id>/update/", update_security_user, name="update_security_user"),
+    path("security/failed-logins/", get_failed_logins, name="get_failed_logins"),
+    path("security/failed-logins/create/", create_failed_login, name="create_failed_login"),
+    path("security/failed-logins/<int:login_id>/toggle-block/", toggle_failed_login_block, name="toggle_failed_login_block"),
+    path("security/failed-logins/<int:login_id>/delete/", delete_failed_login, name="delete_failed_login"),
 ]

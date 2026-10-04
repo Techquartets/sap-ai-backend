@@ -1,4 +1,5 @@
 from django.db import models
+from django.contrib.auth.models import User
 from django.utils import timezone
 
 
@@ -446,6 +447,7 @@ class DetectedAnomaly(models.Model):
             'sapModule': self.sap_module,
             'detectedAt': self.detected_at.isoformat(),
             'ruleId': self.rule.id if self.rule else None,
+            'ruleName': self.rule.name if self.rule else None,
             'simId': self.simulation.sim_id if self.simulation else None,
             'assignee': self.assignee or 'Unassigned',
             'caseStatus': self.case_status,
@@ -456,4 +458,138 @@ class DetectedAnomaly(models.Model):
             'reviewedAt': self.reviewed_at.isoformat() if self.reviewed_at else None,
             'notes': self.notes,
             'raw': self.odata_source,
+        }
+
+
+class RuleSchedule(models.Model):
+    """One-time (and future recurring) scheduled OData detection runs."""
+
+    TYPE_CHOICES = [
+        ('ONE_TIME', 'One-Time'),
+        ('RECURRING', 'Recurring'),
+    ]
+    STATUS_CHOICES = [
+        ('PENDING', 'Pending'),
+        ('RUNNING', 'Running'),
+        ('COMPLETED', 'Completed'),
+        ('FAILED', 'Failed'),
+        ('CANCELLED', 'Cancelled'),
+    ]
+
+    rule = models.ForeignKey(
+        Rule,
+        on_delete=models.CASCADE,
+        related_name='schedules',
+    )
+    schedule_type = models.CharField(max_length=20, choices=TYPE_CHOICES, default='ONE_TIME')
+    run_at = models.DateTimeField(help_text='When this one-time schedule should fire')
+    environment = models.CharField(max_length=100)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
+    params = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text='CDS / dynamic OData query params',
+    )
+    result_summary = models.JSONField(default=dict, blank=True)
+    error_message = models.TextField(blank=True, default='')
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-run_at']
+        indexes = [
+            models.Index(fields=['status', 'run_at']),
+            models.Index(fields=['rule', '-run_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.rule_id} {self.schedule_type} @ {self.run_at} ({self.status})"
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'ruleId': self.rule_id,
+            'ruleName': self.rule.name if self.rule_id else None,
+            'scheduleType': self.schedule_type,
+            'runAt': self.run_at.isoformat() if self.run_at else None,
+            'environment': self.environment,
+            'status': self.status,
+            'params': self.params or {},
+            'resultSummary': self.result_summary or {},
+            'errorMessage': self.error_message or '',
+            'startedAt': self.started_at.isoformat() if self.started_at else None,
+            'finishedAt': self.finished_at.isoformat() if self.finished_at else None,
+            'createdAt': self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class SecurityUser(models.Model):
+    ROLE_CHOICES = [
+        ('Admin', 'Admin'),
+        ('Investigator', 'Investigator'),
+        ('Analyst', 'Analyst'),
+        ('Manager', 'Manager'),
+        ('Task Processor', 'Task Processor'),
+    ]
+    STATUS_CHOICES = [
+        ('Active', 'Active'),
+        ('Locked', 'Locked'),
+    ]
+    user = models.OneToOneField(User, on_delete=models.CASCADE)
+    role = models.CharField(max_length=50, choices=ROLE_CHOICES, default='Analyst')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Active')
+    ip_address = models.CharField(max_length=100, default='0.0.0.0')
+    is_locked = models.BooleanField(default=False)
+    created_by = models.CharField(max_length=255, default='System')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user.email} - {self.role}"
+
+    def _format_login_time(self, dt):
+        if not dt:
+            return "--:--"
+        local_dt = timezone.localtime(dt)
+        return local_dt.strftime("%b %d, %H:%M IST")
+
+    def to_dict(self):
+        login_time = self._format_login_time(self.user.last_login)
+        return {
+            "id": self.id,
+            "name": self.user.first_name or self.user.email.split("@")[0],
+            "email": self.user.email,
+            "role": self.role,
+            "ip": self.ip_address,
+            "loginTime": login_time,
+            "lastLogin": login_time,
+            "status": self.status,
+            "is_locked": self.is_locked,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+class FailedLoginAttempt(models.Model):
+    email = models.EmailField()
+    ip_address = models.CharField(max_length=100)
+    attempts = models.IntegerField(default=0)
+    last_attempt = models.DateTimeField(auto_now=True)
+    blocked = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.email} - {self.attempts}"
+
+    def to_dict(self):
+        local_dt = timezone.localtime(self.last_attempt)
+        return {
+            "id": self.id,
+            "email": self.email,
+            "ip": self.ip_address,
+            "attempts": self.attempts,
+            "lastAttempt": local_dt.strftime("%b %d, %H:%M IST"),
+            "blocked": self.blocked,
         }

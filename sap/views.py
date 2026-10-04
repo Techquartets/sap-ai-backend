@@ -1048,14 +1048,9 @@ def complete_fraud_detection_flow(request):
 
 
 def parse_sap_date(date_str):
-    """Convert SAP /Date(XXXXXXXXXX)/ to Python datetime"""
-    if not date_str:
-        return None
-    match = re.search(r'\d+', date_str)
-    if match:
-        timestamp = int(match.group()) / 1000
-        return datetime.fromtimestamp(timestamp)
-    return None
+    """Convert SAP date strings to Python datetime (shared behavior with anomaly_detection)."""
+    from .services.anomaly_detection import parse_sap_date as _parse
+    return _parse(date_str)
 
 
 @csrf_exempt

@@ -38,14 +38,36 @@ def safe_float(value, default=0):
 
 
 def parse_sap_date(date_str):
-    """Convert SAP /Date(XXXXXXXXXX)/ to Python datetime"""
+    """Convert SAP date strings to Python datetime.
+
+    Supports:
+    - /Date(XXXXXXXXXX)/  (ms epoch)
+    - YYYY-MM-DD
+    - YYYY-MM-DDTHH:MM:SS
+    - YYYYMMDD
+    """
     if not date_str:
         return None
-    match = re.search(r"\d+", str(date_str))
-    if match:
-        timestamp = int(match.group()) / 1000
-        return datetime.fromtimestamp(timestamp)
-    return None
+    text = str(date_str).strip()
+    if not text:
+        return None
+
+    # OData legacy /Date(ms)/
+    ms_match = re.search(r"/Date\((-?\d+)\)/", text)
+    if ms_match:
+        return datetime.fromtimestamp(int(ms_match.group(1)) / 1000)
+
+    cleaned = text.split(".")[0].replace("Z", "")
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d", "%Y%m%d"):
+        try:
+            return datetime.strptime(cleaned, fmt)
+        except ValueError:
+            continue
+
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def calculate_risk_score(amount, change_type, record):

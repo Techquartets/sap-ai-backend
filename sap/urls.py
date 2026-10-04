@@ -28,6 +28,20 @@ from .schedule_views import (
     cancel_schedule,
     run_due_schedules_api,
 )
+from .security_views import (
+    login_api,
+    logout_api,
+    get_security_stats,
+    get_security_users,
+    create_security_user,
+    delete_security_user,
+    toggle_user_lock,
+    get_failed_logins,
+    create_failed_login,
+    toggle_failed_login_block,
+    delete_failed_login,
+    update_security_user,
+)
 
 urlpatterns = [
     path("test-sap/", test_sap_connection),
@@ -55,4 +69,17 @@ urlpatterns = [
     path("schedules/", schedules_list, name="schedules_list"),
     path("schedules/run-due/", run_due_schedules_api, name="run_due_schedules"),
     path("schedules/<int:schedule_id>/cancel/", cancel_schedule, name="cancel_schedule"),
+    # Security authentication APIs
+    path("security/login/", login_api, name="login_api"),
+    path("security/logout/", logout_api, name="logout_api"),
+    path("security/stats/", get_security_stats, name="get_security_stats"),
+    path("security/users/", get_security_users, name="get_security_users"),
+    path("security/users/create/", create_security_user, name="create_security_user"),
+    path("security/users/<int:user_id>/delete/", delete_security_user, name="delete_security_user"),
+    path("security/users/<int:user_id>/toggle-lock/", toggle_user_lock, name="toggle_user_lock"),
+    path("security/users/<int:user_id>/update/", update_security_user, name="update_security_user"),
+    path("security/failed-logins/", get_failed_logins, name="get_failed_logins"),
+    path("security/failed-logins/create/", create_failed_login, name="create_failed_login"),
+    path("security/failed-logins/<int:login_id>/toggle-block/", toggle_failed_login_block, name="toggle_failed_login_block"),
+    path("security/failed-logins/<int:login_id>/delete/", delete_failed_login, name="delete_failed_login"),
 ]

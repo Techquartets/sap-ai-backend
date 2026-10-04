@@ -1,4 +1,5 @@
 from django.db import models
+from django.contrib.auth.models import User
 from django.utils import timezone
 
 
@@ -521,4 +522,74 @@ class RuleSchedule(models.Model):
             'startedAt': self.started_at.isoformat() if self.started_at else None,
             'finishedAt': self.finished_at.isoformat() if self.finished_at else None,
             'createdAt': self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class SecurityUser(models.Model):
+    ROLE_CHOICES = [
+        ('Admin', 'Admin'),
+        ('Investigator', 'Investigator'),
+        ('Analyst', 'Analyst'),
+        ('Manager', 'Manager'),
+        ('Task Processor', 'Task Processor'),
+    ]
+    STATUS_CHOICES = [
+        ('Active', 'Active'),
+        ('Locked', 'Locked'),
+    ]
+    user = models.OneToOneField(User, on_delete=models.CASCADE)
+    role = models.CharField(max_length=50, choices=ROLE_CHOICES, default='Analyst')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Active')
+    ip_address = models.CharField(max_length=100, default='0.0.0.0')
+    is_locked = models.BooleanField(default=False)
+    created_by = models.CharField(max_length=255, default='System')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.user.email} - {self.role}"
+
+    def _format_login_time(self, dt):
+        if not dt:
+            return "--:--"
+        local_dt = timezone.localtime(dt)
+        return local_dt.strftime("%b %d, %H:%M IST")
+
+    def to_dict(self):
+        login_time = self._format_login_time(self.user.last_login)
+        return {
+            "id": self.id,
+            "name": self.user.first_name or self.user.email.split("@")[0],
+            "email": self.user.email,
+            "role": self.role,
+            "ip": self.ip_address,
+            "loginTime": login_time,
+            "lastLogin": login_time,
+            "status": self.status,
+            "is_locked": self.is_locked,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+class FailedLoginAttempt(models.Model):
+    email = models.EmailField()
+    ip_address = models.CharField(max_length=100)
+    attempts = models.IntegerField(default=0)
+    last_attempt = models.DateTimeField(auto_now=True)
+    blocked = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.email} - {self.attempts}"
+
+    def to_dict(self):
+        local_dt = timezone.localtime(self.last_attempt)
+        return {
+            "id": self.id,
+            "email": self.email,
+            "ip": self.ip_address,
+            "attempts": self.attempts,
+            "lastAttempt": local_dt.strftime("%b %d, %H:%M IST"),
+            "blocked": self.blocked,
         }

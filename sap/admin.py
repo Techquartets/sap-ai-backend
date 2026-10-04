@@ -8,6 +8,8 @@ from .models import (
     RuleExecution,
     Alert,
     DetectedAnomaly,
+    SecurityUser,
+    FailedLoginAttempt,
 )
 
 # ─────────────────────────────────────────────
@@ -361,3 +363,16 @@ class RuleScheduleAdmin(admin.ModelAdmin):
     list_filter = ("status", "schedule_type", "environment")
     search_fields = ("rule__id", "rule__name")
     readonly_fields = ("created_at", "updated_at", "started_at", "finished_at")
+
+
+@admin.register(SecurityUser)
+class SecurityUserAdmin(admin.ModelAdmin):
+    list_display = ("id", "user", "role", "status", "is_locked", "ip_address")
+    list_filter = ("role", "status", "is_locked")
+    search_fields = ("user__email", "user__first_name")
+
+
+@admin.register(FailedLoginAttempt)
+class FailedLoginAttemptAdmin(admin.ModelAdmin):
+    list_display = ("id", "email", "ip_address", "attempts", "blocked", "last_attempt")
+    list_filter = ("blocked",)

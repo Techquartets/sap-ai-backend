@@ -37,7 +37,9 @@ SECRET_KEY = 'django-insecure-o&-o6pc#*59pdl28*%_my_w)l+$#406jl8p_x-n+@jlzpak71f
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = [
+    "sap-ai-backend.onrender.com",
+]
 
 
 SAP_CONFIG = {
@@ -163,5 +165,6 @@ CSRF_TRUSTED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
     "http://localhost:5174",
+    "https://sap-ai-frontend-4hz264iwk-elva-techs-projects.vercel.app",
     "http://127.0.0.1:5174",
 ]

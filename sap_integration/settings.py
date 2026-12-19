@@ -149,6 +149,7 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:5173",
     "http://localhost:5174",   # Vite fallback when 5173 is busy
     "https://sap-ai-frontend-4hz264iwk-elva-techs-projects.vercel.app",
+    "https://sap-ai-frontend-blond.vercel.app",
     "http://127.0.0.1:5174",
 ]
 
@@ -166,5 +167,6 @@ CSRF_TRUSTED_ORIGINS = [
     "http://127.0.0.1:5173",
     "http://localhost:5174",
     "https://sap-ai-frontend-4hz264iwk-elva-techs-projects.vercel.app",
+    "https://sap-ai-frontend-blond.vercel.app",
     "http://127.0.0.1:5174",
 ]

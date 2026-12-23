@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 class RealtimeSAPMonitor:
     """Monitor SAP data in real-time and trigger callbacks"""
 
-    def __init__(self, poll_interval: int = 5):
+    def __init__(self, poll_interval: int = 30):
         self.sap_client = SAPClient()
         self.poll_interval = poll_interval
         self.is_running = False
@@ -114,7 +114,7 @@ class RealtimeSAPMonitor:
 _global_monitor = None
 
 
-def get_monitor(poll_interval: int = 5) -> RealtimeSAPMonitor:
+def get_monitor(poll_interval: int = 30) -> RealtimeSAPMonitor:
     """Get or create the global SAP monitor"""
     global _global_monitor
     if _global_monitor is None:

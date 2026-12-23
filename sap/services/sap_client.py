@@ -1,8 +1,16 @@
+import threading
+import time
+
 import requests
 from django.conf import settings
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Collapse the burst of identical SAP reads from dashboard, notifications, and the monitor.
+_GET_CACHE = {}
+_GET_CACHE_LOCK = threading.Lock()
+_GET_CACHE_TTL = 30
 
 
 class SAPClient:
@@ -16,6 +24,13 @@ class SAPClient:
         self.timeout = 60
 
     def get(self, endpoint, params=None):
+        cache_key = (endpoint, tuple(sorted((params or {}).items())))
+        now = time.monotonic()
+        with _GET_CACHE_LOCK:
+            cached = _GET_CACHE.get(cache_key)
+            if cached and now - cached[0] < _GET_CACHE_TTL:
+                return cached[1]
+
         url = f"{self.base_url}{endpoint}"
         try:
             # import pdb; pdb.set_trace()
@@ -28,10 +43,14 @@ class SAPClient:
                 timeout=self.timeout
             )
             response.raise_for_status()
-            return response.json()
+            data = response.json()
         except requests.exceptions.RequestException as e:
             logger.error(f"SAP API Error: {str(e)}")
             raise
+
+        with _GET_CACHE_LOCK:
+            _GET_CACHE[cache_key] = (time.monotonic(), data)
+        return data
 
     def post(self, endpoint, payload):
         url = f"{self.base_url}{endpoint}"

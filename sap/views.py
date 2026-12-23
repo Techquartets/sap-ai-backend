@@ -586,14 +586,10 @@ def sap_realtime_data(request):
     """
     try:
         monitor = get_monitor()
-        
-        if not monitor.is_running:
-            monitor.start()
-
         current_data = monitor.get_current_data()
-        
+
         if not current_data:
-            # If no data yet, make a direct call
+            # One read. Do not also start the monitor here; that fires the same SAP calls again.
             client = SAPClient()
             current_data = {
                 "status": "connected",

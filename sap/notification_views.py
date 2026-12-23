@@ -16,7 +16,7 @@ from .services.sap_client import SAPClient
 
 logger = logging.getLogger(__name__)
 
-STREAM_POLL_SECONDS = 5
+STREAM_POLL_SECONDS = 30
 
 PRIORITY_TO_SEVERITY = {
     "HIGH": "CRITICAL",

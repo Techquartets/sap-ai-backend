@@ -28,8 +28,11 @@ from .services.anomaly_detection import (
     run_rule_odata_detection,
 )
 import json
+import logging
 import time
 from langchain_core.messages import HumanMessage
+
+logger = logging.getLogger(__name__)
 
 CHAT_STATES = {}
 
@@ -840,13 +843,43 @@ def rule_agent_api(request):
                     pass
 
     except Exception as e:
-        import traceback
+        logger.exception("Rule agent API failed")
+
+        if _is_openai_rate_limit_error(e):
+            return JsonResponse({
+                "status": "error",
+                "message": (
+                    "The AI service is temporarily unavailable due to exhausted API credits."
+                ),
+            }, status=429)
 
         return JsonResponse({
             "status": "error",
-            "message": str(e),
-            "trace": traceback.format_exc()
+            "message": "An unexpected error occurred while processing the rule agent request.",
         }, status=500)
+
+
+def _is_openai_rate_limit_error(exc):
+    try:
+        from openai import RateLimitError
+    except ImportError:
+        return False
+
+    seen = set()
+    stack = [exc]
+    while stack:
+        current = stack.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, RateLimitError):
+            return True
+        nested = getattr(current, "exceptions", None)
+        if nested:
+            stack.extend(nested)
+        stack.append(current.__cause__)
+        stack.append(current.__context__)
+    return False
 
 
 @csrf_exempt

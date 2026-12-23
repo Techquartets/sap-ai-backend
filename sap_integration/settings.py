@@ -23,7 +23,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Add AI Agent path to Python path
 # BASE_DIR = Backend, so we go up one level to workspace root
 WORKSPACE_ROOT = BASE_DIR.parent
-AGENT_PATH = WORKSPACE_ROOT / "AI-Powered-Smart-Screener" / "rule_agent"
+# AGENT_PATH = WORKSPACE_ROOT / "AI-Powered-Smart-Screener" / "rule_agent"
+AGENT_PATH = WORKSPACE_ROOT / "agent" / "rule_agent"
 if AGENT_PATH.is_dir():
     sys.path.insert(0, str(AGENT_PATH))
 
@@ -39,6 +40,8 @@ DEBUG = True
 
 ALLOWED_HOSTS = [
     "sap-ai-backend.onrender.com",
+    "localhost",
+    "127.0.0.1",
 ]
 
 

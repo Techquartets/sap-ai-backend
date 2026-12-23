@@ -28,6 +28,10 @@ from .schedule_views import (
     cancel_schedule,
     run_due_schedules_api,
 )
+from .notification_views import (
+    notifications_list,
+    notifications_stream,
+)
 from .security_views import (
     login_api,
     logout_api,
@@ -52,6 +56,8 @@ urlpatterns = [
     path("rule-agent/complete-flow/", complete_fraud_detection_flow),
     path("realtime/stream/", realtime_sap_stream),
     path("realtime/data/", sap_realtime_data),
+    path("notifications/", notifications_list, name="notifications_list"),
+    path("notifications/stream/", notifications_stream, name="notifications_stream"),
     path("realtime/start/", start_realtime_monitoring),
     path("realtime/stop/", stop_realtime_monitoring),
     path("anomalies/detected/", get_detected_anomalies, name="get_detected_anomalies"),
@@ -59,6 +65,7 @@ urlpatterns = [
     path("cases/<str:case_id>/", case_detail, name="case_detail"),
     # Rule CRUD endpoints
     path("rules/", rules_list, name="rules_list"),
+    path("rules/schedules/list/", schedules_list, name="rules_schedules_list"),
     path("rules/<str:rule_id>/", rule_detail, name="rule_detail"),
     path("rules/<str:rule_id>/simulate/", run_simulation, name="run_simulation"),
     path("rules/<str:rule_id>/activate/", activate_rule, name="activate_rule"),

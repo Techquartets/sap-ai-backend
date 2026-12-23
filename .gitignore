@@ -10,3 +10,6 @@ env/
 
 # Local SQLite database
 db.sqlite3
+
+# Generated SAP CDS artifacts
+generated_cds/

@@ -183,10 +183,15 @@ def schedules_list(request):
         qs = RuleSchedule.objects.select_related("rule").all()
         rule_id = request.GET.get("rule_id", "").strip()
         status = request.GET.get("status", "").strip()
+        active = request.GET.get("active", "").strip().lower()
         if rule_id:
             qs = qs.filter(rule_id=rule_id)
         if status:
             qs = qs.filter(status=status.upper())
+        if active in ("true", "1", "yes"):
+            qs = qs.filter(status__in=["PENDING", "RUNNING"])
+        elif active in ("false", "0", "no"):
+            qs = qs.exclude(status__in=["PENDING", "RUNNING"])
         data = [s.to_dict() for s in qs[:200]]
         return JsonResponse({"status": "success", "count": len(data), "data": data})
 

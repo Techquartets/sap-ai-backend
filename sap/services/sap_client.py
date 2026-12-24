@@ -21,7 +21,7 @@ class SAPClient:
             settings.SAP_CONFIG["PASSWORD"],
         )
         self.verify = settings.SAP_CONFIG["VERIFY_SSL"]
-        self.timeout = 60
+        self.timeout = (15, 30)
 
     def get(self, endpoint, params=None):
         cache_key = (endpoint, tuple(sorted((params or {}).items())))

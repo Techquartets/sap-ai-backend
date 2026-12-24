@@ -1258,8 +1258,8 @@ def generate_test_data(request):
             os.path.dirname(__file__),
             '..',
             '..',
-            # 'AI-Powered-Smart-Screener',
-            'agent',
+            'AI-Powered-Smart-Screener',
+            # 'agent',
             'generate_test_data_agent',
         )
     )

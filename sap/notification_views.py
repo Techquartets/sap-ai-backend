@@ -1,20 +1,20 @@
 """
 Notification APIs backed by the existing SAP notification integration.
 """
-from django.core.cache import cache
+
 from __future__ import annotations
 
 import json
 import logging
 import time
 
+from django.core.cache import cache
 from django.http import JsonResponse, StreamingHttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from .odata_builder import extract_odata_records, pick_field
 from .services.sap_client import SAPClient
-
 logger = logging.getLogger(__name__)
 
 STREAM_POLL_SECONDS = 30

@@ -1,6 +1,7 @@
 """
 Notification APIs backed by the existing SAP notification integration.
 """
+from django.core.cache import cache
 from __future__ import annotations
 
 import json
@@ -17,6 +18,8 @@ from .services.sap_client import SAPClient
 logger = logging.getLogger(__name__)
 
 STREAM_POLL_SECONDS = 30
+NOTIFICATION_CACHE_KEY = "sap_notifications"
+NOTIFICATION_CACHE_TTL = 30
 
 PRIORITY_TO_SEVERITY = {
     "HIGH": "CRITICAL",
@@ -79,23 +82,42 @@ def _map_notification(record):
 
 
 def load_notifications():
-    """Fetch and normalize SAP notifications for the frontend contract."""
+    """Fetch and normalize SAP notifications with caching."""
+
+    cached = cache.get(NOTIFICATION_CACHE_KEY)
+
+    if cached is not None:
+        return cached
+
     client = SAPClient()
     raw = client.get_notifications()
+
     notifications = []
+
     for record in extract_odata_records(raw):
         mapped = _map_notification(record)
         if mapped:
             notifications.append(mapped)
 
     unread_count = _badge_count(client.get_badge_number())
-    if unread_count is None:
-        unread_count = sum(1 for item in notifications if not item["read"])
 
-    return {
+    if unread_count is None:
+        unread_count = sum(
+            1 for item in notifications if not item["read"]
+        )
+
+    payload = {
         "notifications": notifications,
         "unreadCount": unread_count,
     }
+
+    cache.set(
+        NOTIFICATION_CACHE_KEY,
+        payload,
+        NOTIFICATION_CACHE_TTL
+    )
+
+    return payload
 
 
 @csrf_exempt
